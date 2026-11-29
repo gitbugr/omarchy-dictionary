@@ -48,9 +48,12 @@ var LANGUAGES = [
   { value: "cy", label: "Welsh",         wikiName: "Cymraeg",
     // cy.wikt writes pronunciations as a bare /.../ with no "IPA:" label.
     bareIpa: true,
-    // en.wikt's "== Welsh ==" sections are fuller (most carry IPA; cy.wikt's
-    // often don't). Fetched alongside, see lookupArgs / parseWiktionaryFetch.
-    fallbackEdition: "en",
+    // Wiktionary editions to read, in order: the first with an entry gives
+    // the definitions, the rest fill in pronunciations. en.wikt's
+    // "== Welsh ==" sections define in English (the interface language) and
+    // mostly carry IPA; cy.wikt (definitions in Welsh) covers what en lacks.
+    // See lookupArgs / parseWiktionaryFetch.
+    editions: ["en", "cy"],
     // Welsh Wiktionary (Wiciadur) section titles → English parser keys.
     sectionNames: {
       // parts of speech
@@ -112,9 +115,9 @@ function apiBase(langCode) {
 // fetch URL stable for logging / debugging. The User-Agent is required by
 // the Wikimedia API ToS.
 //
-// An edition with a fallbackEdition (cy → en) fetches both pages in the same
-// curl run. -w follows each response with a marker line naming its URL (curl
-// writes it even when a transfer fails, with no body before it), so
+// A language with several `editions` (cy: en, then cy) fetches all of them in
+// the same curl run. -w follows each response with a marker line naming its
+// URL (curl writes it even when a transfer fails, with no body before it), so
 // parseWiktionaryFetch knows which page each body is, or that it's missing.
 var FETCH_MARKER = "--omarchy-dictionary "
 function lookupArgs(word, langCode) {
@@ -124,25 +127,29 @@ function lookupArgs(word, langCode) {
     "curl", "-fsS", "--max-time", "5",
     "-H", "User-Agent: omarchy-dictionary/1.0 (Wiktionary prototype)"
   ]
-  var fallback = fallbackEdition(langCode)
-  if (fallback) args.push("-w", "\n" + FETCH_MARKER + "%{url_effective}\n")
-  args.push(apiBase(langCode) + encodeURIComponent(w))
-  if (fallback) args.push(apiBase(fallback) + encodeURIComponent(w))
+  var editions = editionsFor(langCode)
+  if (editions.length > 1) args.push("-w", "\n" + FETCH_MARKER + "%{url_effective}\n")
+  for (var i = 0; i < editions.length; i++) args.push(apiBase(editions[i]) + encodeURIComponent(w))
   return args
 }
 
-// The other edition whose section for this language is fetched too, or "".
-function fallbackEdition(langCode) {
-  var l = LANG_BY_VALUE[String(langCode || "").toLowerCase()]
-  var e = l && l.fallbackEdition ? String(l.fallbackEdition) : ""
-  return e && LANG_BY_VALUE[e] ? e : ""
+// The Wiktionary editions read for a language, in order of preference. Most
+// languages have one: their own (fr → fr.wiktionary). A language entry can
+// list several in `editions`, e.g. cy → ["en", "cy"].
+function editionsFor(langCode) {
+  var code = String(langCode || defaultLanguage()).trim().toLowerCase() || defaultLanguage()
+  if (!LANG_BY_VALUE[code]) code = defaultLanguage()
+  var listed = LANG_BY_VALUE[code].editions
+  var out = []
+  if (Array.isArray(listed)) {
+    for (var i = 0; i < listed.length; i++) {
+      var e = String(listed[i]).toLowerCase()
+      if (LANG_BY_VALUE[e] && out.indexOf(e) < 0) out.push(e)
+    }
+  }
+  return out.length ? out : [code]
 }
 
-// Parse a lookupArgs run. One response: as parseResponse. Two (an edition
-// with a fallbackEdition): the native edition's entry, with the fallback
-// edition's transcriptions when it has none of its own; or the fallback's
-// entry (its section for this language, e.g. en.wikt "== Welsh ==") when the
-// native edition has no usable entry. Such an entry is marked edition: "en".
 // Split marked output into { "<url>": "<body>" }; null if it isn't marked.
 function splitMarkedFetch(stdout) {
   var lines = String(stdout || "").split("\n")
@@ -168,29 +175,38 @@ function bodyFromEdition(bodies, edition) {
   return ""
 }
 
+// Parse a lookupArgs run. One edition: as parseResponse. Several: the first
+// edition, in the language's order, with a usable entry gives it; when that
+// entry has no transcriptions, the other editions' section for the language
+// supplies them. An entry read from another language's edition (en.wikt's
+// "== Welsh ==") is marked edition: "<code>".
 function parseWiktionaryFetch(stdout, langCode) {
-  var fallback = fallbackEdition(langCode)
-  var bodies = fallback ? splitMarkedFetch(stdout) : null
+  var editions = editionsFor(langCode)
+  var bodies = editions.length > 1 ? splitMarkedFetch(stdout) : null
   if (!bodies) return parseResponse(stdout, langCode)
-  var parts = [bodyFromEdition(bodies, langCode), bodyFromEdition(bodies, fallback)]
+  var lang = String(langCode || "").toLowerCase()
 
-  var primary = parseResponse(parts[0], langCode)
-  if (primary.ok) {
-    if (!entryPhonetics(primary.entry).length) {
-      var extra = wiktPhoneticsFromResponse(parts[1], langCode)
+  var chosen = null, chosenEdition = "", firstFailure = null
+  for (var i = 0; i < editions.length && !chosen; i++) {
+    var r = parseResponse(bodyFromEdition(bodies, editions[i]), lang, editions[i])
+    if (r.ok) { chosen = r; chosenEdition = editions[i] }
+    else if (!firstFailure || (firstFailure.kind !== "notfound" && r.kind === "notfound")) firstFailure = r
+  }
+  if (!chosen) return firstFailure || { ok: false, kind: "empty", error: "no entry returned" }
+
+  if (chosenEdition !== lang) chosen.entry.edition = chosenEdition
+  if (!entryPhonetics(chosen.entry).length) {
+    for (var j = 0; j < editions.length; j++) {
+      if (editions[j] === chosenEdition) continue
+      var extra = wiktPhoneticsFromResponse(bodyFromEdition(bodies, editions[j]), lang)
       if (extra.length) {
-        primary.entry.phonetics = extra
-        primary.entry.phonetic = extra[0].text
+        chosen.entry.phonetics = extra
+        chosen.entry.phonetic = extra[0].text
+        break
       }
     }
-    return primary
   }
-  var secondary = parseResponse(parts[1], langCode, fallback)
-  if (secondary.ok) {
-    secondary.entry.edition = fallback
-    return secondary
-  }
-  return primary
+  return chosen
 }
 
 // ---- Response parsing & normalisation ----

@@ -139,8 +139,8 @@ qmllint -I "$OMARCHY_PATH/shell" \
 bash tests/run.sh
 ```
 
-Runs four suites — QML lint checks (2), Model.js unit tests (335),
-the lookup-script tests (53), and the install-stage tests (25) — 415 tests
+Runs four suites — QML lint checks (2), Model.js unit tests (336),
+the lookup-script tests (53), and the install-stage tests (25) — 416 tests
 total. Model.js is parsed
 in-process; the lookup script's pure functions are exercised in a
 subprocess with stubbed `wl-paste` and `omarchy-shell` so the suite
@@ -188,10 +188,12 @@ when it's being removed). Remove it manually with the second command.
 | Vietnamese | `vi` |
 | Welsh (Cymraeg) | `cy` |
 
-Welsh lookups read Welsh Wiktionary (cy.wiktionary.org) and, in the same
-request, English Wiktionary's Welsh section: its pronunciations fill in when
-the Welsh page has none, and its entry (English glosses, marked
-"Wiktionary (English)") is used when the word isn't on Welsh Wiktionary.
+Welsh definitions are in English: Welsh lookups read English Wiktionary's
+Welsh section first (marked "Wiktionary (English)") and, in the same request,
+Welsh Wiktionary (cy.wiktionary.org), whose Welsh-language entry is used when
+English Wiktionary has none. Whichever gives the entry, the other fills in
+pronunciations it lacks. Other languages use their own edition only. A
+language's `editions` list in `Model.js` sets this order.
 
 To add another edition, append it to the `LANGUAGES` array in `Model.js`.
 If the edition titles its sections in its own language (as Welsh

@@ -32,7 +32,7 @@ var stripped = src
 // We need to add explicit export lines so Node can reach them.
 var PUBLIC_SYMBOLS = [
   "LANGUAGES","LANG_BY_VALUE","langLabel","langWikiName","defaultLanguage","languages",
-  "apiBase","lookupArgs","fallbackEdition","parseWiktionaryFetch","splitMarkedFetch","FETCH_MARKER","parseResponse","normalizeEntry","normalizeMeaning","normalizeDefinition","stringList",
+  "apiBase","lookupArgs","editionsFor","parseWiktionaryFetch","splitMarkedFetch","FETCH_MARKER","parseResponse","normalizeEntry","normalizeMeaning","normalizeDefinition","stringList",
   "parseSections","stripInlineHeaders","WIKT_POS_KEYS","WIKT_SKIP_DROP",
   "wiktSectionKey","wiktCanonicalPos","wiktExtractIpa","wiktExtractIpas","entryPhonetics","wiktIsInflectionLine","wiktExtractDefs",
   "parseWiktionaryWikitext","wiktLanguageSections","wiktPhoneticsFromResponse","summaryLabel","sourceLabel","levenshtein","fuzzyMatch","setWordlist",
@@ -1363,7 +1363,7 @@ group("formatEntryText — several transcriptions", function () {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Welsh pronunciations / entries from en.wiktionary (fallbackEdition). The
+// Welsh pronunciations / entries from en.wiktionary (the cy `editions` list). The
 // EN_YSGOL extract is trimmed from the real en.wiktionary "ysgol" page, whose
 // Welsh section has IPA and one-word glosses; cy.wiktionary's page has neither.
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1379,17 +1379,20 @@ function fetchOut(cyBody, enBody) {
   return (cyBody || "") + "\n" + m + M.apiBase("cy") + "x\n" + (enBody || "") + "\n" + m + M.apiBase("en") + "x\n";
 }
 
-group("Welsh fetch: lookupArgs / fallbackEdition", function () {
-  test("cy fetches cy.wiktionary then en.wiktionary, each followed by a marker", function () {
+group("Welsh fetch: lookupArgs / editionsFor", function () {
+  test("cy fetches en.wiktionary then cy.wiktionary, each followed by a marker", function () {
     var a = M.lookupArgs("ysgol", "cy");
-    eq(a[a.length - 2], M.apiBase("cy") + "ysgol"); eq(a[a.length - 1], M.apiBase("en") + "ysgol");
+    eq(a[a.length - 2], M.apiBase("en") + "ysgol"); eq(a[a.length - 1], M.apiBase("cy") + "ysgol");
     var w = a.indexOf("-w"); assert.ok(w > 0); eq(a[w + 1], "\n" + M.FETCH_MARKER + "%{url_effective}\n");
   });
   test("other languages: one URL, no marker (unchanged)", function () {
     var a = M.lookupArgs("hello", "en"); eq(a.indexOf("-w"), -1); eq(a[a.length - 1], M.apiBase("en") + "hello");
     eq(M.lookupArgs("chat", "fr").indexOf("-w"), -1);
   });
-  test("fallbackEdition", function () { eq(M.fallbackEdition("cy"), "en"); eq(M.fallbackEdition("en"), ""); eq(M.fallbackEdition("xx"), ""); });
+  test("editionsFor", function () {
+    deepEq(M.editionsFor("cy"), ["en", "cy"]); deepEq(M.editionsFor("fr"), ["fr"]);
+    deepEq(M.editionsFor("en"), ["en"]); deepEq(M.editionsFor("xx"), ["en"]);
+  });
   test("splitMarkedFetch maps URL → body; failed transfer → empty body; unmarked → null", function () {
     var b = M.splitMarkedFetch(fetchOut(null, "{\"a\":1}"));
     eq(b[M.apiBase("cy") + "x"], ""); eq(b[M.apiBase("en") + "x"], "{\"a\":1}");
@@ -1398,30 +1401,35 @@ group("Welsh fetch: lookupArgs / fallbackEdition", function () {
 });
 
 group("Welsh fetch: parseWiktionaryFetch", function () {
-  test("cy entry with its own IPA keeps it", function () {
-    var r = M.parseWiktionaryFetch(fetchOut(wiktJson("ci", CY_CI), wiktJson("ci", EN_YSGOL)), "cy");
-    eq(r.ok, true); deepEq(texts(r.entry.phonetics), ["/kiː/"]); eq(r.entry.edition, undefined);
-  });
-  test("ysgol: cy definitions, IPA from en.wikt's Welsh section (even though its glosses are short)", function () {
+  test("ysgol: English definitions and IPA from en.wikt's Welsh section, marked English", function () {
     var r = M.parseWiktionaryFetch(fetchOut(wiktJson("ysgol", CY_YSGOL), wiktJson("ysgol", EN_YSGOL)), "cy");
-    eq(r.ok, true); deepEq(texts(r.entry.phonetics), ["/ˈəsɡɔl/", "[ˈəskɔl]"]); eq(r.entry.phonetic, "/ˈəsɡɔl/");
-    assert.ok(/Sefydliad/.test(allDefs(r.entry))); eq(M.sourceLabel(r.entry), "Wiktionary");
-  });
-  test("not on cy.wikt → en.wikt's Welsh entry, one-word glosses kept, marked English", function () {
-    var r = M.parseWiktionaryFetch(fetchOut(wiktJson("ysgol", null), wiktJson("ysgol", EN_YSGOL)), "cy");
     eq(r.ok, true); eq(r.entry.edition, "en"); eq(M.sourceLabel(r.entry), "Wiktionary (English)");
     deepEq(posList(r.entry), ["noun", "noun"]); assert.ok(/school/.test(allDefs(r.entry)) && /ladder/.test(allDefs(r.entry)));
+    assert.ok(!/Sefydliad/.test(allDefs(r.entry)));
     deepEq(texts(r.entry.phonetics), ["/ˈəsɡɔl/", "[ˈəskɔl]"]);
   });
-  test("cy transfer failed (rate limit) → still read as en.wikt, marked English", function () {
+  test("not on en.wikt (no Welsh section) → cy.wikt's Welsh-language entry, unmarked", function () {
+    var r = M.parseWiktionaryFetch(fetchOut(wiktJson("ci", CY_CI), wiktJson("ci", EN_HELLO_ONLY_ENGLISH)), "cy");
+    eq(r.ok, true); eq(r.entry.edition, undefined); eq(M.sourceLabel(r.entry), "Wiktionary");
+    assert.ok(/Anifail/.test(allDefs(r.entry))); deepEq(texts(r.entry.phonetics), ["/kiː/"]);
+  });
+  test("en entry without IPA borrows cy.wikt's", function () {
+    var EN_CI_NO_IPA = "== Welsh ==\n\n\n=== Noun ===\nci m (plural cŵn)\n\ndog\n";
+    var r = M.parseWiktionaryFetch(fetchOut(wiktJson("ci", CY_CI), wiktJson("ci", EN_CI_NO_IPA)), "cy");
+    eq(r.entry.edition, "en"); assert.ok(/dog/.test(allDefs(r.entry))); deepEq(texts(r.entry.phonetics), ["/kiː/"]);
+  });
+  test("en transfer failed (rate limit) → cy.wikt entry", function () {
+    var r = M.parseWiktionaryFetch(fetchOut(wiktJson("ysgol", CY_YSGOL), null), "cy");
+    eq(r.ok, true); eq(r.entry.edition, undefined); assert.ok(/Sefydliad/.test(allDefs(r.entry)));
+  });
+  test("cy transfer failed → still the en entry", function () {
     var r = M.parseWiktionaryFetch(fetchOut(null, wiktJson("ysgol", EN_YSGOL)), "cy");
     eq(r.ok, true); eq(r.entry.edition, "en");
   });
-  test("en page without a Welsh section lends nothing (no English IPA for a Welsh word)", function () {
-    var withCy = M.parseWiktionaryFetch(fetchOut(wiktJson("hello", CY_RHEDEG), wiktJson("hello", EN_HELLO_ONLY_ENGLISH)), "cy");
-    eq(withCy.ok, true); deepEq(withCy.entry.phonetics, []);
-    var noCy = M.parseWiktionaryFetch(fetchOut(wiktJson("hello", null), wiktJson("hello", EN_HELLO_ONLY_ENGLISH)), "cy");
-    eq(noCy.ok, false);
+  test("an English-only en page lends nothing to a Welsh word", function () {
+    var r = M.parseWiktionaryFetch(fetchOut(wiktJson("rhedeg", CY_RHEDEG), wiktJson("rhedeg", EN_HELLO_ONLY_ENGLISH)), "cy");
+    eq(r.ok, true); deepEq(r.entry.phonetics, []); eq(r.entry.edition, undefined);
+    eq(M.parseWiktionaryFetch(fetchOut(wiktJson("hello", null), wiktJson("hello", EN_HELLO_ONLY_ENGLISH)), "cy").ok, false);
   });
   test("both missing → notfound", function () {
     eq(M.parseWiktionaryFetch(fetchOut(wiktJson("zzz", null), wiktJson("zzz", null)), "cy").kind, "notfound");
@@ -1432,7 +1440,7 @@ group("Welsh fetch: parseWiktionaryFetch", function () {
   });
   test("the adapter's parse goes through parseWiktionaryFetch", function () {
     var r = M.ADAPTER_WIKTIONARY.parse(fetchOut(wiktJson("ysgol", CY_YSGOL), wiktJson("ysgol", EN_YSGOL)), "ysgol", "cy");
-    eq(r.ok, true); eq(r.entry.phonetics.length, 2);
+    eq(r.ok, true); eq(r.entry.edition, "en"); eq(r.entry.phonetics.length, 2);
   });
 });
 
