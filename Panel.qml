@@ -147,6 +147,7 @@ Panel {
   // ---- Clipboard state & feedback
   property bool entryCopied: false
   property string copiedDefKey: ""
+  property string copiedIpa: ""
   property string copyNotice: ""
 
   Timer {
@@ -156,6 +157,7 @@ Panel {
     onTriggered: {
       root.entryCopied = false
       root.copiedDefKey = ""
+      root.copiedIpa = ""
       root.copyNotice = ""
     }
   }
@@ -185,6 +187,7 @@ Panel {
       }
     } catch (e3) {}
 
+    root.copiedIpa = ""
     if (isEntry) {
       root.entryCopied = true
       root.copiedDefKey = ""
@@ -207,6 +210,16 @@ Panel {
     return root.copyToClipboard(text, true)
   }
 
+  // Copies one transcription exactly as shown, delimiters included ("/kiː/").
+  function copyIpa(ipa) {
+    if (!root.copyToClipboard(ipa, false)) return false
+    root.entryCopied = false
+    root.copiedDefKey = ""
+    root.copiedIpa = String(ipa)
+    root.copyNotice = "copied IPA to clipboard"
+    return true
+  }
+
   function copyDefinition(word, partOfSpeech, definition, example, defKey) {
     var text = Model.formatSingleDefinition(word, partOfSpeech, definition, example)
     return root.copyToClipboard(text, false, defKey)
@@ -224,6 +237,7 @@ Panel {
     root.isAutoMatched = false
     root.entryCopied = false
     root.copiedDefKey = ""
+    root.copiedIpa = ""
     root.copyNotice = ""
   }
 
@@ -247,8 +261,10 @@ Panel {
   function entryWord() {
     return root.entry ? String(root.entry.word || "") : ""
   }
-  function entryPhonetic() {
-    return root.entry ? String(root.entry.phonetic || "") : ""
+  // Every transcription as [{ text, label }]: a word can have several
+  // (General American / Received Pronunciation, Welsh north / south).
+  function entryPhonetics() {
+    return root.entry ? Model.entryPhonetics(root.entry) : []
   }
 
   // ---- Focus handling. The field owns initial focus; Esc redirects to close.
@@ -931,7 +947,9 @@ Column {
             width: parent.width
             implicitHeight: Math.max(wordRow.implicitHeight, copyEntryBtn.implicitHeight)
 
-            // Headword on its own line, phonetic + source tag underneath.
+            // Headword on its own line; underneath, one chip per IPA
+            // transcription (click to copy it) and the source tag, wrapping
+            // onto more lines when a word has several pronunciations.
             // Everything is capped to the space left of the copy button so a
             // long word, IPA string, or source label can't overflow the row.
             Column {
@@ -962,27 +980,34 @@ Column {
                 Keys.onEscapePressed: function(event) { root.close(); event.accepted = true; }
               }
 
-              Row {
+              Flow {
                 id: metaRow
                 width: parent.width
-                spacing: Style.space(10)
-                // Check the text, not the children's visible: a child of a
-                // hidden Row reports visible=false, so that would never recover.
-                visible: phoneticLabel.text !== "" || sourceTag.text !== ""
+                spacing: Style.space(6)
+                // Check the data, not the children's visible: a child of a
+                // hidden Flow reports visible=false, so that would never recover.
+                visible: ipaRepeater.count > 0 || sourceTag.text !== ""
 
-                Text {
-                  id: phoneticLabel
-                  text: root.entryPhonetic()
-                  textFormat: Text.PlainText
-                  color: Qt.darker(root.contentForeground, 1.3)
-                  font.family: root.contentFontFamily
-                  font.pixelSize: Style.font.body
-                  font.italic: true
-                  elide: Text.ElideRight
-                  width: Math.min(implicitWidth, Math.max(0, metaRow.width
-                    - (sourceTag.visible ? sourceTag.width + metaRow.spacing : 0)))
-                  anchors.verticalCenter: parent.verticalCenter
-                  visible: text !== ""
+                Repeater {
+                  id: ipaRepeater
+                  model: root.entryPhonetics()
+
+                  Button {
+                    required property var modelData
+                    readonly property bool copied: root.copiedIpa === modelData.text
+                    text: modelData.label !== "" ? modelData.label + "  " + modelData.text : modelData.text
+                    iconText: copied ? "󰄬" : "󰆏"
+                    tooltipText: copied ? "Copied" : "Copy IPA"
+                    bordered: true
+                    foreground: copied ? Color.accent : Qt.darker(root.contentForeground, 1.3)
+                    fontFamily: root.contentFontFamily
+                    fontSize: Style.font.caption
+                    iconSize: Style.font.caption
+                    horizontalPadding: Style.space(6)
+                    verticalPadding: Style.space(2)
+                    width: Math.min(implicitWidth, metaRow.width)
+                    onClicked: root.copyIpa(modelData.text)
+                  }
                 }
 
                 // Small muted source tag (e.g. "Wiktionary") to make it obvious
@@ -997,7 +1022,6 @@ Column {
                   font.italic: true
                   elide: Text.ElideRight
                   width: Math.min(implicitWidth, metaRow.width)
-                  anchors.verticalCenter: parent.verticalCenter
                   visible: text !== ""
                 }
               }

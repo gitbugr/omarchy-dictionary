@@ -48,6 +48,9 @@ var LANGUAGES = [
   { value: "cy", label: "Welsh",         wikiName: "Cymraeg",
     // cy.wikt writes pronunciations as a bare /.../ with no "IPA:" label.
     bareIpa: true,
+    // en.wikt's "== Welsh ==" sections are fuller (most carry IPA; cy.wikt's
+    // often don't). Fetched alongside, see lookupArgs / parseWiktionaryFetch.
+    fallbackEdition: "en",
     // Welsh Wiktionary (Wiciadur) section titles → English parser keys.
     sectionNames: {
       // parts of speech
@@ -108,14 +111,86 @@ function apiBase(langCode) {
 // curl itself via the URL we hand it, but pre-encoding here keeps the visible
 // fetch URL stable for logging / debugging. The User-Agent is required by
 // the Wikimedia API ToS.
+//
+// An edition with a fallbackEdition (cy → en) fetches both pages in the same
+// curl run. -w follows each response with a marker line naming its URL (curl
+// writes it even when a transfer fails, with no body before it), so
+// parseWiktionaryFetch knows which page each body is, or that it's missing.
+var FETCH_MARKER = "--omarchy-dictionary "
 function lookupArgs(word, langCode) {
   var w = String(word || "").trim()
   if (w === "") return []
-  return [
+  var args = [
     "curl", "-fsS", "--max-time", "5",
-    "-H", "User-Agent: omarchy-dictionary/1.0 (Wiktionary prototype)",
-    apiBase(langCode) + encodeURIComponent(w)
+    "-H", "User-Agent: omarchy-dictionary/1.0 (Wiktionary prototype)"
   ]
+  var fallback = fallbackEdition(langCode)
+  if (fallback) args.push("-w", "\n" + FETCH_MARKER + "%{url_effective}\n")
+  args.push(apiBase(langCode) + encodeURIComponent(w))
+  if (fallback) args.push(apiBase(fallback) + encodeURIComponent(w))
+  return args
+}
+
+// The other edition whose section for this language is fetched too, or "".
+function fallbackEdition(langCode) {
+  var l = LANG_BY_VALUE[String(langCode || "").toLowerCase()]
+  var e = l && l.fallbackEdition ? String(l.fallbackEdition) : ""
+  return e && LANG_BY_VALUE[e] ? e : ""
+}
+
+// Parse a lookupArgs run. One response: as parseResponse. Two (an edition
+// with a fallbackEdition): the native edition's entry, with the fallback
+// edition's transcriptions when it has none of its own; or the fallback's
+// entry (its section for this language, e.g. en.wikt "== Welsh ==") when the
+// native edition has no usable entry. Such an entry is marked edition: "en".
+// Split marked output into { "<url>": "<body>" }; null if it isn't marked.
+function splitMarkedFetch(stdout) {
+  var lines = String(stdout || "").split("\n")
+  var bodies = {}, buffer = [], marked = false
+  for (var i = 0; i < lines.length; i++) {
+    if (lines[i].indexOf(FETCH_MARKER) === 0) {
+      bodies[lines[i].substring(FETCH_MARKER.length).trim()] = buffer.join("\n").trim()
+      buffer = []
+      marked = true
+    } else {
+      buffer.push(lines[i])
+    }
+  }
+  return marked ? bodies : null
+}
+
+// The body fetched from this edition's API, "" if it failed or is absent.
+function bodyFromEdition(bodies, edition) {
+  var base = apiBase(edition)
+  for (var url in bodies) {
+    if (url.indexOf(base) === 0) return bodies[url]
+  }
+  return ""
+}
+
+function parseWiktionaryFetch(stdout, langCode) {
+  var fallback = fallbackEdition(langCode)
+  var bodies = fallback ? splitMarkedFetch(stdout) : null
+  if (!bodies) return parseResponse(stdout, langCode)
+  var parts = [bodyFromEdition(bodies, langCode), bodyFromEdition(bodies, fallback)]
+
+  var primary = parseResponse(parts[0], langCode)
+  if (primary.ok) {
+    if (!entryPhonetics(primary.entry).length) {
+      var extra = wiktPhoneticsFromResponse(parts[1], langCode)
+      if (extra.length) {
+        primary.entry.phonetics = extra
+        primary.entry.phonetic = extra[0].text
+      }
+    }
+    return primary
+  }
+  var secondary = parseResponse(parts[1], langCode, fallback)
+  if (secondary.ok) {
+    secondary.entry.edition = fallback
+    return secondary
+  }
+  return primary
 }
 
 // ---- Response parsing & normalisation ----
@@ -124,7 +199,10 @@ function lookupArgs(word, langCode) {
 // canonical { word, phonetic, audioUrl, source, language, meanings } shape.
 // The Wiktionary branch delegates the heavy lifting to the extract parser
 // below; the Free Dictionary branch normalises in place.
-function parseResponse(raw, langCode) {
+// `edition` (optional) is the Wiktionary edition the response came from when
+// it isn't the language's own (en.wikt read for Welsh): see
+// parseWiktionaryWikitext.
+function parseResponse(raw, langCode, edition) {
   var text = String(raw || "").trim()
   if (text === "") {
     return { ok: false, kind: "empty", error: "empty response" }
@@ -158,7 +236,7 @@ function parseResponse(raw, langCode) {
     if (extract === "") {
       return { ok: false, kind: "empty", error: "no extract returned" }
     }
-    var entry = normalizeEntry(page, langCode)
+    var entry = normalizeEntry(page, langCode, edition)
     if (!entry) return { ok: false, kind: "empty", error: "no entry returned" }
     return { ok: true, entry: entry, variants: pageIds.length }
   }
@@ -194,14 +272,14 @@ function parseResponse(raw, langCode) {
 //     entry — see that function below for the section parser.
 //   - Free Dictionary entry: { word, phonetic, phonetics, meanings, ... }
 //     Existing logic.
-function normalizeEntry(raw, langCode) {
+function normalizeEntry(raw, langCode, edition) {
   if (!raw || typeof raw !== "object") return null
 
   // Wiktionary branch.
   if (raw.extract != null) {
     var word = String(raw.title || "").trim()
     if (word === "") return null
-    return parseWiktionaryWikitext(word, raw.extract, langCode)
+    return parseWiktionaryWikitext(word, raw.extract, langCode, edition)
   }
 
   // Free Dictionary branch.
@@ -400,6 +478,74 @@ function wiktExtractIpa(body, langCode) {
   return ""
 }
 
+// Every transcription in a Pronunciation section, with the accent or region
+// it belongs to, in page order:
+//   "(General American) IPA(key): /hɛˈloʊ/, /hə-/, /ˈhɛloʊ/"
+//     → { text: "/hɛˈloʊ/", label: "General American" }, { text: "/ˈhɛloʊ/", ... }
+//   "yn y Gogledd: /daɨ̯/"   (bareIpa editions such as cy)
+//     → { text: "/daɨ̯/", label: "yn y Gogledd" }
+// Partial forms that only make sense beside a full one ("/hə-/", "[-ma-]")
+// are left out, as are lines without "IPA" (Rhymes, enPR, audio) unless the
+// edition is bareIpa. Duplicates are dropped; at most 8 are kept.
+var WIKT_MAX_IPAS = 8
+
+function wiktExtractIpas(body, langCode) {
+  var l = LANG_BY_VALUE[String(langCode || "").toLowerCase()]
+  var bare = !!(l && l.bareIpa)
+  var lines = String(body || "").split("\n")
+  var out = []
+  var seen = {}
+  for (var i = 0; i < lines.length && out.length < WIKT_MAX_IPAS; i++) {
+    var line = lines[i]
+    var ipaAt = line.search(/IPA[^:\n]*:/)
+    var label = "", rest = ""
+    if (ipaAt >= 0) {
+      label = line.substring(0, ipaAt)
+      rest = line.substring(line.indexOf(":", ipaAt) + 1)
+    } else if (bare) {
+      var colon = line.indexOf(":")
+      var slash = line.search(/[\/\[]/)
+      if (colon >= 0 && (slash < 0 || colon < slash)) {
+        label = line.substring(0, colon)
+        rest = line.substring(colon + 1)
+      } else {
+        rest = line
+      }
+    } else {
+      continue
+    }
+    label = label.trim().replace(/^\((.*)\)$/, "$1").trim()
+    var re = /\/([^\s\/][^\n\/]*)\/|\[([^\n\]]+)\]/g
+    var m
+    while ((m = re.exec(rest)) && out.length < WIKT_MAX_IPAS) {
+      var inner = (m[1] !== undefined ? m[1] : m[2]).trim()
+      if (!inner || inner.charAt(0) === "-" || inner.charAt(inner.length - 1) === "-") continue
+      var text = m[1] !== undefined ? "/" + inner + "/" : "[" + inner + "]"
+      if (seen[text]) continue
+      seen[text] = true
+      out.push({ text: text, label: label })
+    }
+  }
+  return out
+}
+
+// The entry's transcriptions as [{ text, label }]: its phonetics list when it
+// has one (Wiktionary), else its single phonetic (Webster, Free Dictionary).
+function entryPhonetics(entry) {
+  if (!entry || typeof entry !== "object") return []
+  if (Array.isArray(entry.phonetics) && entry.phonetics.length) {
+    var list = []
+    for (var i = 0; i < entry.phonetics.length; i++) {
+      var p = entry.phonetics[i]
+      var t = p && String(p.text || "").trim()
+      if (t) list.push({ text: t, label: String(p.label || "").trim() })
+    }
+    if (list.length) return list
+  }
+  var single = String(entry.phonetic || "").trim()
+  return single ? [{ text: single, label: "" }] : []
+}
+
 function wiktIsInflectionLine(line, headword) {
   if (!line || line.indexOf("(") < 0) return false
   var openIdx = line.indexOf("(")
@@ -424,7 +570,11 @@ function wiktIsInflectionLine(line, headword) {
   return /third-person|present participle|simple past|past participle|plural|comparative|superlative|diminutive|feminine|masculine|neuter|genitive|nominative|accusative|dative|ablative|not comparable|UK|US|dialectal|imperative|auxiliary|conjugation|^by$|predicative/i.test(annot)
 }
 
-function wiktExtractDefs(headword, body) {
+// minLength (default 8) drops label/attribution debris; a foreign-language
+// section on another edition (en.wikt's Welsh) passes 2, since its glosses
+// are often one short word ("school", "dog").
+function wiktExtractDefs(headword, body, minLength) {
+  var minLen = minLength > 0 ? minLength : 8
   var t = stripInlineHeaders(String(body || "").replace(/\s+$/, "").trim())
   if (!t) return []
   var blocks = t.split(/\n\s*\n/)
@@ -461,7 +611,7 @@ function wiktExtractDefs(headword, body) {
     if (attrStartRE.test(s)) return
     if (onlyLabelRE.test(s)) return
     if (numberRangeRE.test(s)) return
-    if (s.length < 8) return
+    if (s.length < minLen) return
     defs.push({ definition: s, example: "", synonyms: [], antonyms: [] })
   }
 
@@ -492,7 +642,58 @@ function wiktExtractDefs(headword, body) {
   return defs
 }
 
-function parseWiktionaryWikitext(headword, rawText, langCode) {
+// The page's level-2 sections for this language: matched by the edition's
+// native heading (wikiName, "Cymraeg") or the English label ("Welsh", as
+// en.wikt writes it). Every match, since a page can repeat its heading.
+// Without a match the first level-2 section stands in, unless `strict` (used
+// for another edition's page, where the first section is another language).
+function wiktLanguageSections(top, target, strict) {
+  var targetName = langWikiName(target).toLowerCase()
+  var labelLower = langLabel(target).toLowerCase()
+  var found = []
+  for (var i = 0; i < top.length; i++) {
+    var t = top[i]
+    if (t.level !== 2) continue
+    var titleLower = t.title.toLowerCase()
+    if (titleLower === targetName || titleLower === labelLower) found.push(t)
+  }
+  if (!found.length && !strict) {
+    for (var j = 0; j < top.length; j++) {
+      if (top[j].level === 2) { found.push(top[j]); break }
+    }
+  }
+  return found
+}
+
+// Transcriptions from a raw Wiktionary response's section for this language,
+// regardless of whether its definitions parse; [] if there is none. Strict:
+// meant for another edition's page.
+function wiktPhoneticsFromResponse(raw, langCode) {
+  var data = null
+  try { data = JSON.parse(String(raw || "")) } catch (e) { return [] }
+  var pages = data && data.query && data.query.pages
+  if (!pages || typeof pages !== "object") return []
+  var page = pages[Object.keys(pages)[0]]
+  if (!page || page.extract == null) return []
+  var target = String(langCode || defaultLanguage()).toLowerCase()
+  var sections = wiktLanguageSections(parseSections(page.extract), target, true)
+  var out = [], seen = {}
+  function walk(node) {
+    if (wiktSectionKey(node.title, target) === "pronunciation") {
+      var found = wiktExtractIpas(node.body, target)
+      for (var i = 0; i < found.length && out.length < WIKT_MAX_IPAS; i++) {
+        if (seen[found[i].text]) continue
+        seen[found[i].text] = true
+        out.push(found[i])
+      }
+    }
+    for (var c = 0; c < node.children.length; c++) walk(node.children[c])
+  }
+  for (var s = 0; s < sections.length; s++) walk(sections[s])
+  return out
+}
+
+function parseWiktionaryWikitext(headword, rawText, langCode, edition) {
   var top = parseSections(rawText)
   if (!top.length) return null
 
@@ -504,24 +705,15 @@ function parseWiktionaryWikitext(headword, rawText, langCode) {
   // English label. If that misses (e.g. wiktionary changed their naming
   // convention) we fall back to the first level-2 section.
   var target = String(langCode || defaultLanguage()).toLowerCase()
-  var targetName = langWikiName(target).toLowerCase()
-  var labelLower = langLabel(target).toLowerCase()
+  // Read on another edition's page (en.wikt for Welsh): the section must be
+  // there by name, and one-word glosses count.
+  var foreign = !!edition && String(edition).toLowerCase() !== target
   // Every matching section, not just the first: a page can repeat its
   // language heading (cy.wikt's "ysgol" has two "== Cymraeg ==" blocks and
   // only the second carries a part of speech).
-  var langSections = []
-  for (var i = 0; i < top.length; i++) {
-    var t = top[i]
-    if (t.level !== 2) continue
-    var titleLower = t.title.toLowerCase()
-    if (titleLower === targetName || titleLower === labelLower) langSections.push(t)
-  }
-  if (!langSections.length) {
-    for (var i = 0; i < top.length; i++) {
-      if (top[i].level === 2) { langSections.push(top[i]); break }
-    }
-  }
+  var langSections = wiktLanguageSections(top, target, foreign)
   if (!langSections.length) return null
+  var minDef = foreign ? 2 : 8
 
   // Strict mode for English (where POS names map to known keys). Loose
   // mode elsewhere: any level-3 subsection whose body has real defs is
@@ -531,12 +723,20 @@ function parseWiktionaryWikitext(headword, rawText, langCode) {
 
   var meanings = []
   var phonetic = ""
+  var phonetics = []
+  var seenIpa = {}
 
   function visit(node) {
     var key = wiktSectionKey(node.title, target)
     var keyBase = key.replace(/\s+\d+$/, "")
     if (key === "pronunciation") {
       phonetic = wiktExtractIpa(node.body, target) || phonetic
+      var found = wiktExtractIpas(node.body, target)
+      for (var f = 0; f < found.length && phonetics.length < WIKT_MAX_IPAS; f++) {
+        if (seenIpa[found[f].text]) continue
+        seenIpa[found[f].text] = true
+        phonetics.push(found[f])
+      }
       return
     }
     if (key === "etymology" || keyBase === "etymology") {
@@ -545,7 +745,7 @@ function parseWiktionaryWikitext(headword, rawText, langCode) {
     }
     if (WIKT_SKIP_DROP[key]) return
     if (WIKT_POS_KEYS[key]) {
-      var defs = wiktExtractDefs(headword, node.body)
+      var defs = wiktExtractDefs(headword, node.body, minDef)
       if (defs.length) {
         meanings.push({
           partOfSpeech: wiktCanonicalPos(key),
@@ -557,7 +757,7 @@ function parseWiktionaryWikitext(headword, rawText, langCode) {
       return
     }
     if (loose && node.level === 3) {
-      var looseDefs = wiktExtractDefs(headword, node.body)
+      var looseDefs = wiktExtractDefs(headword, node.body, minDef)
       if (looseDefs.length && node.title.trim().length > 0 && node.title.trim().length < 30) {
         meanings.push({
           partOfSpeech: node.title.trim(),
@@ -578,7 +778,8 @@ function parseWiktionaryWikitext(headword, rawText, langCode) {
   if (!meanings.length) return null
   return {
     word: String(headword || "").trim(),
-    phonetic: phonetic,
+    phonetic: phonetic,      // unchanged: the last Pronunciation section's
+    phonetics: phonetics,    // every transcription, in page order
     audioUrl: "",
     source: "wiktionary",
     language: target,
@@ -607,7 +808,7 @@ function summaryLabel(entry) {
 // panel header. Empty when the entry doesn't carry a source field.
 function sourceLabel(entry) {
   if (!entry || !entry.source) return ""
-  if (entry.source === "wiktionary") return "Wiktionary"
+  if (entry.source === "wiktionary") return entry.edition ? "Wiktionary (" + langLabel(entry.edition) + ")" : "Wiktionary"
   if (entry.source === "dictionaryapi") return "Free Dictionary"
   if (entry.source === "webster1913") return "Webster's 1913"
   return String(entry.source)
@@ -898,7 +1099,7 @@ var ADAPTER_WIKTIONARY = {
     return lookupArgs(word, lang)
   },
   parse: function (stdout, word, lang) {
-    return parseResponse(stdout, lang)
+    return parseWiktionaryFetch(stdout, lang)
   }
 }
 
@@ -930,8 +1131,8 @@ function formatEntryText(entry) {
 
   var lines = []
   var header = word
-  var phonetic = String(entry.phonetic || "").trim()
-  if (phonetic !== "") header += " " + phonetic
+  var ipas = entryPhonetics(entry).map(function (p) { return p.text })
+  if (ipas.length) header += " " + ipas.join(", ")
   lines.push(header)
 
   if (Array.isArray(entry.meanings)) {

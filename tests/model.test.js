@@ -32,10 +32,10 @@ var stripped = src
 // We need to add explicit export lines so Node can reach them.
 var PUBLIC_SYMBOLS = [
   "LANGUAGES","LANG_BY_VALUE","langLabel","langWikiName","defaultLanguage","languages",
-  "apiBase","lookupArgs","parseResponse","normalizeEntry","normalizeMeaning","normalizeDefinition","stringList",
+  "apiBase","lookupArgs","fallbackEdition","parseWiktionaryFetch","splitMarkedFetch","FETCH_MARKER","parseResponse","normalizeEntry","normalizeMeaning","normalizeDefinition","stringList",
   "parseSections","stripInlineHeaders","WIKT_POS_KEYS","WIKT_SKIP_DROP",
-  "wiktSectionKey","wiktCanonicalPos","wiktExtractIpa","wiktIsInflectionLine","wiktExtractDefs",
-  "parseWiktionaryWikitext","summaryLabel","sourceLabel","levenshtein","fuzzyMatch","setWordlist",
+  "wiktSectionKey","wiktCanonicalPos","wiktExtractIpa","wiktExtractIpas","entryPhonetics","wiktIsInflectionLine","wiktExtractDefs",
+  "parseWiktionaryWikitext","wiktLanguageSections","wiktPhoneticsFromResponse","summaryLabel","sourceLabel","levenshtein","fuzzyMatch","setWordlist",
   "setDataDir","websterKey","websterBucket","websterCanonicalPos","parseWebsterJson",
   "ADAPTER_WEBSTER","ADAPTER_WIKTIONARY","ADAPTERS","adaptersFor",
   "formatEntryText","formatSingleDefinition"
@@ -1291,6 +1291,155 @@ group("parseWiktionaryWikitext — Welsh pages", function () {
     var r = M.parseResponse(JSON.stringify({ query: { pages: { "123": { pageid: 123, title: "ci", extract: CY_CI } } } }), "cy");
     eq(r.ok, true); eq(r.entry.word, "ci"); eq(r.entry.meanings[0].partOfSpeech, "noun");
   });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Multiple IPA transcriptions (wiktExtractIpas / entryPhonetics). Pronunciation
+// lines are from real en.wiktionary ("hello", "tomato") and cy.wiktionary ("dau").
+// ═══════════════════════════════════════════════════════════════════════════
+var EN_HELLO_PRON = "enPR: hĕ-lō', hə-lō'\n(General American) IPA(key): /hɛˈloʊ/, /hə-/, /ˈhɛloʊ/\n(UK)\n(Received Pronunciation) IPA(key): /həˈləʊ/, /hɛ-/\n\n(Australia) IPA(key): /həˈləʉ/\nRhymes: -ɛləʊ, -əʊ\nHomophone: hallow";
+var EN_TOMATO_PRON = "(Received Pronunciation, Australia) IPA(key): /təˈmɑː.təʊ/\n\n(US) IPA(key): /təˈmeɪ.toʊ/, (colloquial, sometimes) /-tə/\n\n(Canada) IPA(key): [tʰəˈmeɪ̯ɾo], [-ˈme(ː)tʰo(ː)], [tʰɵ-], [-ma-]\nRhymes: -ɑːtəʊ, -eɪtəʊ";
+var CY_DAU_PRON = "yn y Gogledd: /daɨ̯/\nyn y De: /dai̯/\nar lafar: /dɔi̯/\n dau    (cymorth, ffeil)";
+function texts(list) { return list.map(function (p) { return p.text; }); }
+function labels(list) { return list.map(function (p) { return p.label; }); }
+
+group("wiktExtractIpas", function () {
+  test("hello: every full transcription with its accent, partials and Rhymes/enPR left out", function () {
+    var l = M.wiktExtractIpas(EN_HELLO_PRON, "en");
+    deepEq(texts(l), ["/hɛˈloʊ/", "/ˈhɛloʊ/", "/həˈləʊ/", "/həˈləʉ/"]);
+    deepEq(labels(l), ["General American", "General American", "Received Pronunciation", "Australia"]);
+  });
+  test("tomato: phonemic and phonetic ([...]) forms, '/-tə/' and '[-ma-]' skipped", function () {
+    var l = M.wiktExtractIpas(EN_TOMATO_PRON, "en");
+    deepEq(texts(l), ["/təˈmɑː.təʊ/", "/təˈmeɪ.toʊ/", "[tʰəˈmeɪ̯ɾo]"]);
+    deepEq(labels(l), ["Received Pronunciation, Australia", "US", "Canada"]);
+  });
+  test("unlabelled 'IPA: /x/' → empty label", function () { deepEq(M.wiktExtractIpas("IPA: /kæt/", "en"), [{ text: "/kæt/", label: "" }]); });
+  test("Welsh bare forms with regional labels", function () {
+    var l = M.wiktExtractIpas(CY_DAU_PRON, "cy");
+    deepEq(texts(l), ["/daɨ̯/", "/dai̯/", "/dɔi̯/"]); deepEq(labels(l), ["yn y Gogledd", "yn y De", "ar lafar"]);
+  });
+  test("Welsh unlabelled bare form", function () { deepEq(M.wiktExtractIpas("/kiː/", "cy"), [{ text: "/kiː/", label: "" }]); });
+  test("bare forms are not read for English", function () { deepEq(M.wiktExtractIpas("Audio (US): /kæt/\n/kæt/", "en"), []); });
+  test("duplicates dropped", function () { deepEq(texts(M.wiktExtractIpas("(UK) IPA: /a/\n(US) IPA: /a/, /b/", "en")), ["/a/", "/b/"]); });
+  test("capped at 8", function () {
+    var many = []; for (var i = 0; i < 12; i++) many.push("(R" + i + ") IPA: /x" + i + "/");
+    eq(M.wiktExtractIpas(many.join("\n"), "en").length, 8);
+  });
+  test("empty / null → []", function () { deepEq(M.wiktExtractIpas("", "en"), []); deepEq(M.wiktExtractIpas(null, "cy"), []); });
+});
+
+group("parseWiktionaryWikitext — phonetics list", function () {
+  test("English entry carries every transcription; phonetic unchanged", function () {
+    var e = M.parseWiktionaryWikitext("hello", mkEng("=== Pronunciation ===\n" + EN_HELLO_PRON + "\n=== Interjection ===\nhello\n\nA greeting said when meeting someone."), "en");
+    assert.ok(e); eq(e.phonetics.length, 4); eq(e.phonetics[2].label, "Received Pronunciation"); eq(e.phonetic, "/hɛˈloʊ/");
+  });
+  test("phonetics across several Pronunciation sections, in page order, deduplicated", function () {
+    var e = M.parseWiktionaryWikitext("test", mkEng("=== Etymology 1 ===\n==== Pronunciation ====\nIPA: /æ/\n==== Pronunciation ====\nIPA: /b/, /æ/\n==== Noun ====\nA test word.\nUsed in testing."), "en");
+    deepEq(texts(e.phonetics), ["/æ/", "/b/"]); eq(e.phonetic, "/b/");
+  });
+  test("Welsh dau: regional forms (the fixture has North and South)", function () {
+    var e = M.parseWiktionaryWikitext("dau", CY_DAU, "cy");
+    deepEq(texts(e.phonetics), ["/daɨ̯/", "/dai̯/"]); deepEq(labels(e.phonetics), ["yn y Gogledd", "yn y De"]);
+  });
+  test("no Pronunciation section → []", function () {
+    var e = M.parseWiktionaryWikitext("rhedeg", CY_RHEDEG, "cy"); deepEq(e.phonetics, []);
+  });
+});
+
+group("entryPhonetics", function () {
+  test("uses the phonetics list", function () { deepEq(texts(M.entryPhonetics({ phonetic: "/a/", phonetics: [{ text: "/a/", label: "UK" }, { text: "/b/", label: "US" }] })), ["/a/", "/b/"]); });
+  test("falls back to the single phonetic (Webster / Free Dictionary)", function () { deepEq(M.entryPhonetics({ phonetic: "(ap'p'l)" }), [{ text: "(ap'p'l)", label: "" }]); });
+  test("skips blank items; nothing → []", function () {
+    deepEq(M.entryPhonetics({ phonetics: [{ text: " " }, null] , phonetic: "" }), []); deepEq(M.entryPhonetics(null), []); deepEq(M.entryPhonetics({}), []);
+  });
+});
+
+group("formatEntryText — several transcriptions", function () {
+  test("header lists them all", function () {
+    var t = M.formatEntryText({ word: "tomato", phonetic: "/a/", phonetics: [{ text: "/a/", label: "UK" }, { text: "/b/", label: "US" }], meanings: [] });
+    eq(t.split("\n")[0], "tomato /a/, /b/");
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Welsh pronunciations / entries from en.wiktionary (fallbackEdition). The
+// EN_YSGOL extract is trimmed from the real en.wiktionary "ysgol" page, whose
+// Welsh section has IPA and one-word glosses; cy.wiktionary's page has neither.
+// ═══════════════════════════════════════════════════════════════════════════
+var EN_YSGOL = "== Welsh ==\n\n\n=== Pronunciation ===\nIPA(key): /ˈəsɡɔl/, [ˈəskɔl]\nRhymes: -əsɡɔl\n\n\n=== Etymology 1 ===\nFrom Middle Welsh yscol, from Latin schola.\n\n\n==== Noun ====\nysgol f (plural ysgolion)\n\nschool\n\n\n=== Etymology 2 ===\nFrom Middle Welsh yscawl, from Latin scāla.\n\n\n==== Noun ====\nysgol f (plural ysgolion)\n\nladder\n";
+var EN_HELLO_ONLY_ENGLISH = "== English ==\n\n\n=== Pronunciation ===\n(UK) IPA(key): /həˈləʊ/\n\n\n=== Interjection ===\nhello\n\nA greeting said when meeting someone.\n";
+function wiktJson(title, extract) {
+  return JSON.stringify({ query: { pages: extract === null ? { "-1": { title: title, missing: "" } } : { "7": { pageid: 7, title: title, extract: extract } } } });
+}
+// Output of the cy lookupArgs curl run: each body followed by its marker
+// line; a null body is a failed transfer (curl still writes the marker).
+function fetchOut(cyBody, enBody) {
+  var m = M.FETCH_MARKER;
+  return (cyBody || "") + "\n" + m + M.apiBase("cy") + "x\n" + (enBody || "") + "\n" + m + M.apiBase("en") + "x\n";
+}
+
+group("Welsh fetch: lookupArgs / fallbackEdition", function () {
+  test("cy fetches cy.wiktionary then en.wiktionary, each followed by a marker", function () {
+    var a = M.lookupArgs("ysgol", "cy");
+    eq(a[a.length - 2], M.apiBase("cy") + "ysgol"); eq(a[a.length - 1], M.apiBase("en") + "ysgol");
+    var w = a.indexOf("-w"); assert.ok(w > 0); eq(a[w + 1], "\n" + M.FETCH_MARKER + "%{url_effective}\n");
+  });
+  test("other languages: one URL, no marker (unchanged)", function () {
+    var a = M.lookupArgs("hello", "en"); eq(a.indexOf("-w"), -1); eq(a[a.length - 1], M.apiBase("en") + "hello");
+    eq(M.lookupArgs("chat", "fr").indexOf("-w"), -1);
+  });
+  test("fallbackEdition", function () { eq(M.fallbackEdition("cy"), "en"); eq(M.fallbackEdition("en"), ""); eq(M.fallbackEdition("xx"), ""); });
+  test("splitMarkedFetch maps URL → body; failed transfer → empty body; unmarked → null", function () {
+    var b = M.splitMarkedFetch(fetchOut(null, "{\"a\":1}"));
+    eq(b[M.apiBase("cy") + "x"], ""); eq(b[M.apiBase("en") + "x"], "{\"a\":1}");
+    eq(M.splitMarkedFetch("{\"query\":{}}"), null);
+  });
+});
+
+group("Welsh fetch: parseWiktionaryFetch", function () {
+  test("cy entry with its own IPA keeps it", function () {
+    var r = M.parseWiktionaryFetch(fetchOut(wiktJson("ci", CY_CI), wiktJson("ci", EN_YSGOL)), "cy");
+    eq(r.ok, true); deepEq(texts(r.entry.phonetics), ["/kiː/"]); eq(r.entry.edition, undefined);
+  });
+  test("ysgol: cy definitions, IPA from en.wikt's Welsh section (even though its glosses are short)", function () {
+    var r = M.parseWiktionaryFetch(fetchOut(wiktJson("ysgol", CY_YSGOL), wiktJson("ysgol", EN_YSGOL)), "cy");
+    eq(r.ok, true); deepEq(texts(r.entry.phonetics), ["/ˈəsɡɔl/", "[ˈəskɔl]"]); eq(r.entry.phonetic, "/ˈəsɡɔl/");
+    assert.ok(/Sefydliad/.test(allDefs(r.entry))); eq(M.sourceLabel(r.entry), "Wiktionary");
+  });
+  test("not on cy.wikt → en.wikt's Welsh entry, one-word glosses kept, marked English", function () {
+    var r = M.parseWiktionaryFetch(fetchOut(wiktJson("ysgol", null), wiktJson("ysgol", EN_YSGOL)), "cy");
+    eq(r.ok, true); eq(r.entry.edition, "en"); eq(M.sourceLabel(r.entry), "Wiktionary (English)");
+    deepEq(posList(r.entry), ["noun", "noun"]); assert.ok(/school/.test(allDefs(r.entry)) && /ladder/.test(allDefs(r.entry)));
+    deepEq(texts(r.entry.phonetics), ["/ˈəsɡɔl/", "[ˈəskɔl]"]);
+  });
+  test("cy transfer failed (rate limit) → still read as en.wikt, marked English", function () {
+    var r = M.parseWiktionaryFetch(fetchOut(null, wiktJson("ysgol", EN_YSGOL)), "cy");
+    eq(r.ok, true); eq(r.entry.edition, "en");
+  });
+  test("en page without a Welsh section lends nothing (no English IPA for a Welsh word)", function () {
+    var withCy = M.parseWiktionaryFetch(fetchOut(wiktJson("hello", CY_RHEDEG), wiktJson("hello", EN_HELLO_ONLY_ENGLISH)), "cy");
+    eq(withCy.ok, true); deepEq(withCy.entry.phonetics, []);
+    var noCy = M.parseWiktionaryFetch(fetchOut(wiktJson("hello", null), wiktJson("hello", EN_HELLO_ONLY_ENGLISH)), "cy");
+    eq(noCy.ok, false);
+  });
+  test("both missing → notfound", function () {
+    eq(M.parseWiktionaryFetch(fetchOut(wiktJson("zzz", null), wiktJson("zzz", null)), "cy").kind, "notfound");
+  });
+  test("unmarked single response still parses (and other languages ignore markers)", function () {
+    eq(M.parseWiktionaryFetch(wiktJson("ci", CY_CI), "cy").ok, true);
+    eq(M.parseWiktionaryFetch(wiktJson("hello", EN_HELLO_ONLY_ENGLISH), "en").ok, true);
+  });
+  test("the adapter's parse goes through parseWiktionaryFetch", function () {
+    var r = M.ADAPTER_WIKTIONARY.parse(fetchOut(wiktJson("ysgol", CY_YSGOL), wiktJson("ysgol", EN_YSGOL)), "ysgol", "cy");
+    eq(r.ok, true); eq(r.entry.phonetics.length, 2);
+  });
+});
+
+group("wiktExtractDefs minimum length", function () {
+  var GLOSS = "ysgol f (plural ysgolion)\n\nschool";   // headword line, then the gloss
+  test("default still drops short lines", function () { eq(M.wiktExtractDefs("ysgol", GLOSS).length, 0); });
+  test("minLength 2 keeps one-word glosses", function () { deepEq(M.wiktExtractDefs("ysgol", GLOSS, 2).map(function (d) { return d.definition; }), ["school"]); });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
