@@ -60,7 +60,7 @@ Panel {
   //      the IPC bridge so external tools can preload an entry before the
   //      panel is even opened.
   function search(word) {
-    var q = String(word || "").trim()
+    var q = Model.normalizeQuery(word)
     root.query = q
     if (searchField.text !== q) searchField.text = q
     // Make the panel visible. No-op if already open (controller.show() is
@@ -68,6 +68,7 @@ Panel {
     // the search field on an invisible panel.
     root.open()
     if (q === "") {
+      root.pendingArgs = null
       lookupProc.running = false
       root.resetResults()
       return
@@ -78,6 +79,8 @@ Panel {
   // ---- Search state. status drives which body section (hero + list) the
   //      panel shows; entry holds the parsed response on success.
   property string query: ""
+  // argv waiting for the running lookup process to exit (see runAdapter).
+  property var pendingArgs: null
   property var entry: null
   property string status: "idle"        // "idle" | "loading" | "ok" | "notfound" | "error" | "suggestions"
   property string statusMessage: ""
@@ -283,10 +286,18 @@ Panel {
   //      stale response can't overwrite the newer one. Each adapter writes
   //      to stdout; we parse it once on completion and advance down the
   //      chain until one succeeds.
-  function runLookup() {
-    var q = String(searchField.text || "").trim()
+  // keepRecovery: this lookup is the one automatic typo-correction retry
+  // (see onAdapterChainExhausted); resetResults() would otherwise clear the
+  // isAutoMatched flag that stops a failed retry from retrying again.
+  function runLookup(keepRecovery) {
+    var recoveringFrom = keepRecovery ? root.originalQuery : ""
+    // normalizeQuery, not trim(): pasted or selected text can carry
+    // zero-width or no-break characters that trim() leaves in, and the
+    // lookup would then be for a different title.
+    var q = Model.normalizeQuery(searchField.text)
     root.query = q
     if (q === "") {
+      root.pendingArgs = null
       lookupProc.running = false
       root.resetResults()
       return
@@ -299,6 +310,10 @@ Panel {
     root.statusMessage = ""
     root.resetResults()
     root.status = "loading"
+    if (keepRecovery) {
+      root.isAutoMatched = true
+      root.originalQuery = recoveringFrom
+    }
     runAdapter()
   }
 
@@ -315,7 +330,17 @@ Panel {
         console.warn("omarchy-dictionary: adapter", adapter && adapter.id, "argsFor failed:", e)
       }
       if (args.length > 0) {
-        if (lookupProc.running) lookupProc.running = false
+        if (lookupProc.running) {
+          // Stopping a process is asynchronous: starting the next one in
+          // the same tick could be dropped, and the stopped one's empty
+          // output would then be read as this lookup's result ("no
+          // definition"). Park the args; onExited starts them once the old
+          // process is really gone, and its output is ignored meanwhile.
+          root.pendingArgs = args
+          lookupProc.running = false
+          return
+        }
+        root.pendingArgs = null
         lookupProc.command = args
         lookupProc.running = true
         return
@@ -342,6 +367,10 @@ Panel {
   // notfound-ish results get fuzzy recovery, anything else is an error.
   function onAdapterChainExhausted(result) {
     root.entry = null
+    // One line in the shell log per failed lookup, query JSON-quoted so any
+    // invisible character in it shows: quickshell log -p "$OMARCHY_PATH/shell"
+    console.warn("omarchy-dictionary: lookup failed for " + JSON.stringify(root.query) +
+      " (" + root.language + "): " + ((result && result.kind) || "?") + " — " + ((result && result.error) || ""))
     if (result && (result.kind === "notfound" || result.kind === "invalid" || result.kind === "empty")) {
       if (root.isAutoMatched) {
         // Recovery round tripped without finding a working word —
@@ -353,7 +382,7 @@ Panel {
         return
       }
       root.originalQuery = root.query
-      var fuzzy = Model.fuzzyMatch(root.query)
+      var fuzzy = Model.recoveryFor(root.query, root.language)
       if (fuzzy && fuzzy.autoMatch) {
         // Rewrite the field to the candidate so the user can see what
         // we fetched, keep it marked "auto", and fetch it. The next
@@ -365,7 +394,7 @@ Panel {
         searchField.text = fuzzy.autoMatch
         root.query = fuzzy.autoMatch
         root.programmaticEdit = false
-        root.runLookup()
+        root.runLookup(true)
         return
       }
       if (fuzzy && fuzzy.alternatives && fuzzy.alternatives.length > 0) {
@@ -393,6 +422,7 @@ Panel {
     var q = String(searchField.text || "").trim()
     root.query = q
     if (q === "") {
+      root.pendingArgs = null
       lookupProc.running = false
       root.resetResults()
       return
@@ -417,6 +447,8 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         if (root.status !== "loading") return
+        // Output of a process stopped to make way for a newer lookup.
+        if (root.pendingArgs !== null) return
         var adapter = root.adapterQueue[root.adapterIndex]
         var result = null
         try {
@@ -446,6 +478,15 @@ Panel {
       waitForEnd: true
     }
     onExited: function(exitCode) {
+      // A newer lookup was waiting for this process to go: start it now.
+      if (root.pendingArgs !== null) {
+        var next = root.pendingArgs
+        root.pendingArgs = null
+        if (root.status !== "loading") return
+        lookupProc.command = next
+        lookupProc.running = true
+        return
+      }
       if (root.status !== "loading") return
       // Stale exit: the chain already advanced and restarted the process
       // for the next adapter (its onStreamFinished ran first).
@@ -589,6 +630,7 @@ Column {
               // new one. Cancel any in-flight proc, clear the entry,
               // empty the search field, and reset to idle so the user
               // starts fresh with the new language.
+              root.pendingArgs = null
               if (lookupProc.running) lookupProc.running = false
               var hadResult = root.status === "ok" || root.status === "notfound" ||
                               root.status === "error" || root.status === "suggestions" ||

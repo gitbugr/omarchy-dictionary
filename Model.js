@@ -116,21 +116,41 @@ function apiBase(langCode) {
 // the Wikimedia API ToS.
 //
 // A language with several `editions` (cy: en, then cy) fetches all of them in
-// the same curl run. -w follows each response with a marker line naming its
-// URL (curl writes it even when a transfer fails, with no body before it), so
-// parseWiktionaryFetch knows which page each body is, or that it's missing.
+// the same curl run. -w follows each response with a marker line giving its
+// HTTP status and URL (curl writes it even when a transfer fails, with no
+// body before it), so parseWiktionaryFetch knows which page each body is,
+// whether it's missing, and whether Wiktionary refused it (429).
 var FETCH_MARKER = "--omarchy-dictionary "
+
+// Wikimedia's User-Agent policy asks API clients to name themselves with a
+// way to reach the maintainer; clients that don't are throttled harder.
+// https://meta.wikimedia.org/wiki/User-Agent_policy
+var USER_AGENT = "omarchy-dictionary/1.0 (https://github.com/gitbugr/omarchy-dictionary)"
 function lookupArgs(word, langCode) {
-  var w = String(word || "").trim()
+  var w = normalizeQuery(word)
   if (w === "") return []
   var args = [
     "curl", "-fsS", "--max-time", "5",
-    "-H", "User-Agent: omarchy-dictionary/1.0 (Wiktionary prototype)"
+    "-H", "User-Agent: " + USER_AGENT
   ]
   var editions = editionsFor(langCode)
-  if (editions.length > 1) args.push("-w", "\n" + FETCH_MARKER + "%{url_effective}\n")
+  if (editions.length > 1) args.push("-w", "\n" + FETCH_MARKER + "%{http_code} %{url_effective}\n")
   for (var i = 0; i < editions.length; i++) args.push(apiBase(editions[i]) + encodeURIComponent(w))
   return args
+}
+
+// A query as typed or pasted, made safe to look up: Unicode NFC (a Welsh ŵ
+// typed as w + combining circumflex becomes the single ŵ page titles use),
+// invisible characters dropped (zero-width space/joiners, word joiner, BOM,
+// soft hyphen, control characters), and runs of whitespace, no-break spaces
+// included, collapsed to one space and trimmed.
+function normalizeQuery(word) {
+  var s = String(word == null ? "" : word)
+  if (typeof s.normalize === "function") {
+    try { s = s.normalize("NFC") } catch (e) {}
+  }
+  s = s.replace(/[\u200B-\u200D\u2060\uFEFF\u00AD\u0000-\u0008\u000E-\u001F\u007F]/g, "")
+  return s.replace(/[\s\u00A0\u2000-\u200A\u202F\u205F\u3000]+/g, " ").trim()
 }
 
 // The Wiktionary editions read for a language, in order of preference. Most
@@ -150,29 +170,32 @@ function editionsFor(langCode) {
   return out.length ? out : [code]
 }
 
-// Split marked output into { "<url>": "<body>" }; null if it isn't marked.
+// Split marked output into { "<url>": { body, status } }; null if it isn't
+// marked. status is the HTTP code (0 when curl got no response at all).
 function splitMarkedFetch(stdout) {
   var lines = String(stdout || "").split("\n")
-  var bodies = {}, buffer = [], marked = false
+  var fetched = {}, buffer = [], marked = false
   for (var i = 0; i < lines.length; i++) {
     if (lines[i].indexOf(FETCH_MARKER) === 0) {
-      bodies[lines[i].substring(FETCH_MARKER.length).trim()] = buffer.join("\n").trim()
+      var m = /^(\d{3})\s+(\S+)/.exec(lines[i].substring(FETCH_MARKER.length).trim())
+      if (m) fetched[m[2]] = { body: buffer.join("\n").trim(), status: parseInt(m[1], 10) }
       buffer = []
       marked = true
     } else {
       buffer.push(lines[i])
     }
   }
-  return marked ? bodies : null
+  return marked ? fetched : null
 }
 
-// The body fetched from this edition's API, "" if it failed or is absent.
-function bodyFromEdition(bodies, edition) {
+// What was fetched from this edition's API: { body, status }; an empty body
+// and status 0 if it wasn't.
+function fromEdition(fetched, edition) {
   var base = apiBase(edition)
-  for (var url in bodies) {
-    if (url.indexOf(base) === 0) return bodies[url]
+  for (var url in fetched) {
+    if (url.indexOf(base) === 0) return fetched[url]
   }
-  return ""
+  return { body: "", status: 0 }
 }
 
 // Parse a lookupArgs run. One edition: as parseResponse. Several: the first
@@ -182,15 +205,23 @@ function bodyFromEdition(bodies, edition) {
 // "== Welsh ==") is marked edition: "<code>".
 function parseWiktionaryFetch(stdout, langCode) {
   var editions = editionsFor(langCode)
-  var bodies = editions.length > 1 ? splitMarkedFetch(stdout) : null
-  if (!bodies) return parseResponse(stdout, langCode)
+  var fetched = editions.length > 1 ? splitMarkedFetch(stdout) : null
+  if (!fetched) return parseResponse(stdout, langCode)
   var lang = String(langCode || "").toLowerCase()
 
   var chosen = null, chosenEdition = "", firstFailure = null
+  var refused = 0
   for (var i = 0; i < editions.length && !chosen; i++) {
-    var r = parseResponse(bodyFromEdition(bodies, editions[i]), lang, editions[i])
+    var got = fromEdition(fetched, editions[i])
+    if (got.status === 429) refused++
+    var r = parseResponse(got.body, lang, editions[i])
     if (r.ok) { chosen = r; chosenEdition = editions[i] }
     else if (!firstFailure || (firstFailure.kind !== "notfound" && r.kind === "notfound")) firstFailure = r
+  }
+  // No edition said "not found": if Wiktionary refused any of them, say so
+  // rather than reporting a word it never got to look up.
+  if (!chosen && refused > 0 && !(firstFailure && firstFailure.kind === "notfound")) {
+    return { ok: false, kind: "ratelimited", error: "Wiktionary is limiting requests; try again in a few seconds" }
   }
   if (!chosen) return firstFailure || { ok: false, kind: "empty", error: "no entry returned" }
 
@@ -198,7 +229,7 @@ function parseWiktionaryFetch(stdout, langCode) {
   if (!entryPhonetics(chosen.entry).length) {
     for (var j = 0; j < editions.length; j++) {
       if (editions[j] === chosenEdition) continue
-      var extra = wiktPhoneticsFromResponse(bodyFromEdition(bodies, editions[j]), lang)
+      var extra = wiktPhoneticsFromResponse(fromEdition(fetched, editions[j]).body, lang)
       if (extra.length) {
         chosen.entry.phonetics = extra
         chosen.entry.phonetic = extra[0].text
@@ -984,6 +1015,23 @@ function fuzzyMatch(rawQuery) {
     alts.push(inBand[n].word)
   }
   return { autoMatch: null, alternatives: alts }
+}
+
+// Typo recovery for a failed lookup, or null when there is none to offer.
+// The bundled wordlist is English, so only English lookups get it: for
+// another language it would "correct" real words into English ones (Welsh
+// "meddal" → "medal"). A correction to the word that just failed is no
+// correction (fuzzyMatch("thinking") is "thinking"), and offering it would
+// look the same word up again.
+var WORDLIST_LANGUAGE = "en"
+
+function recoveryFor(rawQuery, langCode) {
+  if (String(langCode || defaultLanguage()).toLowerCase() !== WORDLIST_LANGUAGE) return null
+  var fuzzy = fuzzyMatch(rawQuery)
+  var same = normalizeQuery(rawQuery).toLowerCase()
+  var auto = fuzzy.autoMatch && fuzzy.autoMatch.toLowerCase() !== same ? fuzzy.autoMatch : null
+  var alts = fuzzy.alternatives.filter(function (w) { return w.toLowerCase() !== same })
+  return auto || alts.length ? { autoMatch: auto, alternatives: auto ? [] : alts } : null
 }
 
 // ---- Dictionary adapters ----

@@ -32,10 +32,10 @@ var stripped = src
 // We need to add explicit export lines so Node can reach them.
 var PUBLIC_SYMBOLS = [
   "LANGUAGES","LANG_BY_VALUE","langLabel","langWikiName","defaultLanguage","languages",
-  "apiBase","lookupArgs","editionsFor","parseWiktionaryFetch","splitMarkedFetch","FETCH_MARKER","parseResponse","normalizeEntry","normalizeMeaning","normalizeDefinition","stringList",
+  "apiBase","lookupArgs","editionsFor","normalizeQuery","parseWiktionaryFetch","splitMarkedFetch","FETCH_MARKER","parseResponse","normalizeEntry","normalizeMeaning","normalizeDefinition","stringList",
   "parseSections","stripInlineHeaders","WIKT_POS_KEYS","WIKT_SKIP_DROP",
   "wiktSectionKey","wiktCanonicalPos","wiktExtractIpa","wiktExtractIpas","entryPhonetics","wiktIsInflectionLine","wiktExtractDefs",
-  "parseWiktionaryWikitext","wiktLanguageSections","wiktPhoneticsFromResponse","summaryLabel","sourceLabel","levenshtein","fuzzyMatch","setWordlist",
+  "parseWiktionaryWikitext","wiktLanguageSections","wiktPhoneticsFromResponse","summaryLabel","sourceLabel","levenshtein","fuzzyMatch","recoveryFor","setWordlist",
   "setDataDir","websterKey","websterBucket","websterCanonicalPos","parseWebsterJson",
   "ADAPTER_WEBSTER","ADAPTER_WIKTIONARY","ADAPTERS","adaptersFor",
   "formatEntryText","formatSingleDefinition"
@@ -190,7 +190,7 @@ group("lookupArgs", function () {
   });
   test("includes -H User-Agent", function () {
     var a = M.lookupArgs("hello");
-    var i = a.indexOf("User-Agent: omarchy-dictionary/1.0 (Wiktionary prototype)");
+    var i = a.indexOf("User-Agent: omarchy-dictionary/1.0 (https://github.com/gitbugr/omarchy-dictionary)");
     assert(i > -1, "UA header missing");
     eq(a[i - 1], "-H");
   });
@@ -1373,17 +1373,20 @@ function wiktJson(title, extract) {
   return JSON.stringify({ query: { pages: extract === null ? { "-1": { title: title, missing: "" } } : { "7": { pageid: 7, title: title, extract: extract } } } });
 }
 // Output of the cy lookupArgs curl run: each body followed by its marker
-// line; a null body is a failed transfer (curl still writes the marker).
-function fetchOut(cyBody, enBody) {
+// line ("<marker><HTTP status> <url>"); a null body is a failed transfer
+// (curl still writes the marker, status 0 unless one is given, e.g. 429).
+function fetchOut(cyBody, enBody, cyStatus, enStatus) {
   var m = M.FETCH_MARKER;
-  return (cyBody || "") + "\n" + m + M.apiBase("cy") + "x\n" + (enBody || "") + "\n" + m + M.apiBase("en") + "x\n";
+  function st(body, given) { return given !== undefined ? given : (body === null || body === undefined ? 0 : 200); }
+  return (cyBody || "") + "\n" + m + st(cyBody, cyStatus) + " " + M.apiBase("cy") + "x\n" +
+         (enBody || "") + "\n" + m + st(enBody, enStatus) + " " + M.apiBase("en") + "x\n";
 }
 
 group("Welsh fetch: lookupArgs / editionsFor", function () {
   test("cy fetches en.wiktionary then cy.wiktionary, each followed by a marker", function () {
     var a = M.lookupArgs("ysgol", "cy");
     eq(a[a.length - 2], M.apiBase("en") + "ysgol"); eq(a[a.length - 1], M.apiBase("cy") + "ysgol");
-    var w = a.indexOf("-w"); assert.ok(w > 0); eq(a[w + 1], "\n" + M.FETCH_MARKER + "%{url_effective}\n");
+    var w = a.indexOf("-w"); assert.ok(w > 0); eq(a[w + 1], "\n" + M.FETCH_MARKER + "%{http_code} %{url_effective}\n");
   });
   test("other languages: one URL, no marker (unchanged)", function () {
     var a = M.lookupArgs("hello", "en"); eq(a.indexOf("-w"), -1); eq(a[a.length - 1], M.apiBase("en") + "hello");
@@ -1393,9 +1396,9 @@ group("Welsh fetch: lookupArgs / editionsFor", function () {
     deepEq(M.editionsFor("cy"), ["en", "cy"]); deepEq(M.editionsFor("fr"), ["fr"]);
     deepEq(M.editionsFor("en"), ["en"]); deepEq(M.editionsFor("xx"), ["en"]);
   });
-  test("splitMarkedFetch maps URL → body; failed transfer → empty body; unmarked → null", function () {
-    var b = M.splitMarkedFetch(fetchOut(null, "{\"a\":1}"));
-    eq(b[M.apiBase("cy") + "x"], ""); eq(b[M.apiBase("en") + "x"], "{\"a\":1}");
+  test("splitMarkedFetch maps URL → { body, status }; failed transfer → empty body; unmarked → null", function () {
+    var b = M.splitMarkedFetch(fetchOut(null, "{\"a\":1}", 429));
+    deepEq(b[M.apiBase("cy") + "x"], { body: "", status: 429 }); deepEq(b[M.apiBase("en") + "x"], { body: "{\"a\":1}", status: 200 });
     eq(M.splitMarkedFetch("{\"query\":{}}"), null);
   });
 });
@@ -1431,6 +1434,20 @@ group("Welsh fetch: parseWiktionaryFetch", function () {
     eq(r.ok, true); deepEq(r.entry.phonetics, []); eq(r.entry.edition, undefined);
     eq(M.parseWiktionaryFetch(fetchOut(wiktJson("hello", null), wiktJson("hello", EN_HELLO_ONLY_ENGLISH)), "cy").ok, false);
   });
+  test("both refused (HTTP 429) → ratelimited, not 'no definition'", function () {
+    var r = M.parseWiktionaryFetch(fetchOut(null, null, 429, 429), "cy");
+    eq(r.ok, false); eq(r.kind, "ratelimited"); assert.ok(/try again/.test(r.error));
+  });
+  test("one refused, the other has the word → the entry", function () {
+    var r = M.parseWiktionaryFetch(fetchOut(wiktJson("ci", CY_CI), null, 200, 429), "cy");
+    eq(r.ok, true); assert.ok(/Anifail/.test(allDefs(r.entry)));
+  });
+  test("one refused, the other says not found → ratelimited (the refused one might have it)", function () {
+    eq(M.parseWiktionaryFetch(fetchOut(null, wiktJson("ci", EN_HELLO_ONLY_ENGLISH), 429, 200), "cy").kind, "ratelimited");
+  });
+  test("one refused, the other has no such page → notfound", function () {
+    eq(M.parseWiktionaryFetch(fetchOut(wiktJson("zzz", null), null, 200, 429), "cy").kind, "notfound");
+  });
   test("both missing → notfound", function () {
     eq(M.parseWiktionaryFetch(fetchOut(wiktJson("zzz", null), wiktJson("zzz", null)), "cy").kind, "notfound");
   });
@@ -1458,6 +1475,34 @@ group("wiktExtractIpas — phonemic / phonetic labels", function () {
   test("ysgol through the Welsh fetch shows both labels", function () {
     var r = M.parseWiktionaryFetch(fetchOut(wiktJson("ysgol", CY_YSGOL), wiktJson("ysgol", EN_YSGOL)), "cy");
     deepEq(labels(r.entry.phonetics), ["phonemic", "phonetic"]);
+  });
+});
+
+group("recoveryFor", function () {
+  test("English: a typo gets its correction", function () { deepEq(M.recoveryFor("helllo", "en"), { autoMatch: "hello", alternatives: [] }); });
+  test("English: a word never 'corrects' to itself (no retry loop)", function () { eq(M.recoveryFor("hello", "en"), null); eq(M.recoveryFor("Hello ", "en"), null); });
+  test("other languages get no English corrections", function () {
+    eq(M.recoveryFor("helllo", "cy"), null); eq(M.recoveryFor("meddal", "cy"), null); eq(M.recoveryFor("helllo", "fr"), null);
+  });
+  test("alternatives never include the failed word itself", function () {
+    var r = M.recoveryFor("godd", "en");
+    if (r) { assert.ok(r.alternatives.indexOf("godd") < 0); assert.ok(r.autoMatch !== "godd"); }
+  });
+  test("nothing close → null", function () { eq(M.recoveryFor("xyzzyplugh", "en"), null); eq(M.recoveryFor("", "en"), null); });
+});
+
+group("normalizeQuery", function () {
+  test("trims and collapses ordinary whitespace", function () { eq(M.normalizeQuery("  ysgol \t "), "ysgol"); eq(M.normalizeQuery("kick  the\nbucket"), "kick the bucket"); });
+  test("drops zero-width characters, BOM and soft hyphens", function () {
+    eq(M.normalizeQuery("\u200Bysgol\u200B"), "ysgol"); eq(M.normalizeQuery("ys\u200Dgol\uFEFF"), "ysgol"); eq(M.normalizeQuery("ys\u00ADgol"), "ysgol");
+  });
+  test("no-break and other Unicode spaces count as spaces", function () { eq(M.normalizeQuery("\u00A0ysgol\u202F"), "ysgol"); eq(M.normalizeQuery("ci\u00A0bach"), "ci bach"); });
+  test("control characters dropped", function () { eq(M.normalizeQuery("ysgol\u0007"), "ysgol"); });
+  test("NFC: w + combining circumflex → ŵ", function () { eq(M.normalizeQuery("dw\u0302r"), "d\u0175r"); });
+  test("empty / null → ''", function () { eq(M.normalizeQuery(""), ""); eq(M.normalizeQuery(null), ""); eq(M.normalizeQuery("\u200B \u00A0"), ""); });
+  test("lookupArgs looks up the normalized word", function () {
+    var a = M.lookupArgs("\u200Bysgol\u00A0", "cy"); eq(a[a.length - 1], M.apiBase("cy") + "ysgol");
+    eq(M.lookupArgs("\u200B", "en").length, 0);
   });
 });
 

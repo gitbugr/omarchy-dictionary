@@ -68,7 +68,8 @@ omarchy bar move tristonarmstrong.dictionary --section center --after omarchy.cl
 - Type a word and press Enter to look it up
 - Use the language dropdown in the panel header to switch editions
 - When no match exists, up to three similar words appear as chips you can
-  click to retry
+  click to retry (English only: the bundled word list is English, so other
+  languages just report "no definition found")
 - Each IPA transcription appears as a chip under the headword, labelled by
   accent or region where the dictionary gives one (General American,
   Received Pronunciation; Welsh *North Wales* / *South Wales*, *yn y
@@ -139,12 +140,23 @@ qmllint -I "$OMARCHY_PATH/shell" \
 bash tests/run.sh
 ```
 
-Runs four suites — QML lint checks (2), Model.js unit tests (336),
-the lookup-script tests (53), and the install-stage tests (25) — 416 tests
+Runs four suites — QML lint checks (2), Model.js unit tests (352),
+the lookup-script tests (53), and the install-stage tests (25) — 432 tests
 total. Model.js is parsed
 in-process; the lookup script's pure functions are exercised in a
 subprocess with stubbed `wl-paste` and `omarchy-shell` so the suite
 needs no Wayland session or running shell.
+
+## Troubleshooting
+
+If a word that exists comes back "no definition" or "Wiktionary is limiting
+requests", Wiktionary is briefly throttling your connection (HTTP 429);
+wait a few seconds and press Enter again. Each failed lookup logs one line,
+with the query quoted so invisible characters show:
+
+```sh
+quickshell log -p "$OMARCHY_PATH/shell" --any-display | grep omarchy-dictionary
+```
 
 ## Remove
 
