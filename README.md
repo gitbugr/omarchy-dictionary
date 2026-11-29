@@ -1,7 +1,7 @@
 # Omarchy Dictionary
 
 A Quickshell bar widget for Omarchy that looks up word definitions, with
-support for 23 language editions, fuzzy "did you mean?" suggestions, and a
+support for 24 language editions, fuzzy "did you mean?" suggestions, and a
 global hotkey for looking up highlighted text anywhere on your system.
 
 English works fully offline via a bundled Webster's 1913 dictionary; other
@@ -133,8 +133,8 @@ qmllint -I "$OMARCHY_PATH/shell" \
 bash tests/run.sh
 ```
 
-Runs four suites — QML lint checks (2), Model.js unit tests (273),
-the lookup-script tests (41), and the install-stage tests (25) — 341 tests
+Runs four suites — QML lint checks (2), Model.js unit tests (300),
+the lookup-script tests (53), and the install-stage tests (25) — 380 tests
 total. Model.js is parsed
 in-process; the lookup script's pure functions are exercised in a
 subprocess with stubbed `wl-paste` and `omarchy-shell` so the suite
@@ -153,7 +153,7 @@ when it's being removed). Remove it manually with the second command.
 
 ## Supported languages
 
-23 Wiktionary editions, alphabetically by English label:
+24 Wiktionary editions, alphabetically by English label:
 
 | Language | Code |
 |---|---|
@@ -180,8 +180,14 @@ when it's being removed). Remove it manually with the second command.
 | Thai | `th` |
 | Turkish | `tr` |
 | Vietnamese | `vi` |
+| Welsh (Cymraeg) | `cy` |
 
 To add another edition, append it to the `LANGUAGES` array in `Model.js`.
+If the edition titles its sections in its own language (as Welsh
+Wiktionary does: *Enw* for Noun, *Cynaniad* for Pronunciation), give the
+entry a `sectionNames` map from those titles to the English section keys
+the parser knows, and `bareIpa: true` if pronunciations appear without an
+`IPA:` label; see the `cy` entry.
 
 ## License
 

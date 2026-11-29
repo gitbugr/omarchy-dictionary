@@ -34,7 +34,7 @@ var PUBLIC_SYMBOLS = [
   "LANGUAGES","LANG_BY_VALUE","langLabel","langWikiName","defaultLanguage","languages",
   "apiBase","lookupArgs","parseResponse","normalizeEntry","normalizeMeaning","normalizeDefinition","stringList",
   "parseSections","stripInlineHeaders","WIKT_POS_KEYS","WIKT_SKIP_DROP",
-  "wiktCanonicalPos","wiktExtractIpa","wiktIsInflectionLine","wiktExtractDefs",
+  "wiktSectionKey","wiktCanonicalPos","wiktExtractIpa","wiktIsInflectionLine","wiktExtractDefs",
   "parseWiktionaryWikitext","summaryLabel","sourceLabel","levenshtein","fuzzyMatch","setWordlist",
   "setDataDir","websterKey","websterBucket","websterCanonicalPos","parseWebsterJson",
   "ADAPTER_WEBSTER","ADAPTER_WIKTIONARY","ADAPTERS","adaptersFor",
@@ -72,8 +72,8 @@ function deepEq(a, b, msg) { assert.deepStrictEqual(a, b, msg); }
 // 1 — LANGUAGES
 // ═══════════════════════════════════════════════════════════════════════════
 group("LANGUAGES", function () {
-  test("is an array of 23 languages", function () {
-    eq(M.languages().length, 23);
+  test("is an array of 24 languages", function () {
+    eq(M.languages().length, 24);
   });
 
   test("each entry has value, label, wikiName (all non-empty strings)", function () {
@@ -1212,6 +1212,84 @@ group("clipboard formatting — formatSingleDefinition", function () {
   test("handles empty definition", function () {
     var text = M.formatSingleDefinition("run", "verb", "", "");
     assert.strictEqual(text, "run");
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Welsh (cy.wiktionary / Wiciadur). Fixtures are trimmed extracts from real
+// cy.wiktionary pages: native section titles ("Enw", "Cynaniad"), bare
+// /.../ pronunciations, and a page ("ysgol") that repeats its language heading.
+// ═══════════════════════════════════════════════════════════════════════════
+var CY_CI = "== Cymraeg ==\n\n\n=== Cynaniad ===\n/kiː/\n\n\n=== Geirdarddiad ===\nCymraeg Canol ki o'r Gelteg *kū o'r gwreiddyn Indo-Ewropeg *ḱwṓ. Cymharer â'r Gernyweg a'r Llydaweg ki.\n\n\n=== Enw ===\nci g (lluosog: cŵn)\n\nAnifail, aelod o deulu'r Canis, sydd wedi ei ddofi am filoedd o flynyddoedd.\nCi gwryw, yn hytrach na chi benyw h.y. gast.\n\n\n==== Termau cysylltiedig ====\ntarddeiriau: cïaidd\ncyfansoddeiriau: corgi, dwrgi, helgi\n\n\n=== Homoffon ===\ncu\n\n\n==== Idiomau ====\nCadw ci a chyfarth ei hun\n\n\n==== Cyfieithiadau ====\n";
+var CY_YSGOL = "== Cymraeg ==\nO'r enw cymraeg  ysgawl.\n\nysgol b (lluosog: ysgolion)\n\nFfrâm cludadwy a ddefnyddir a gyfer esgyn neu ddisgyn.\n\n\n==== Cyfieithiadau ====\n\n\n== Cymraeg ==\nO'r enw lladin schola.\n\n\n=== Enw ===\nysgol b (lluosog: ysgolion)\n\nSefydliad ar gyfer addysgu a dysgu; canolfan addysgiadol.\nMae ein plant yn mynychu'r ysgol Gymraeg leol.\n\n\n==== Termau cysylltiedig ====\nysgol feithrin\nysgol gynradd\n\n\n==== Cyfieithiadau ====\n";
+var CY_RHEDEG = "== Cymraeg ==\n\n\n=== Cynaniad ===\n rhedeg    (cymorth, ffeil)\n\n\n=== Berfenw ===\nrhedeg\n\nI symud ymlaen yn gyflym ar ddwy droed gan gymryd naid fechan.\nRoedd yr athletwyr yn rhedeg yn gyflym.\n\n\n==== Termau cysylltiedig ====\nrhedeg i ffwrdd\nrhedwr\n\n\n==== Cyfieithiadau ====\n";
+var CY_DAU = "== Cymraeg ==\n\n\n=== Cynaniad ===\nyn y Gogledd: /daɨ̯/\nyn y De: /dai̯/\n dau    (cymorth, ffeil)\n\n\n=== Geirdarddiad ===\nCymraeg Canol deu o'r Hen Gymraeg dou o'r Gelteg *duwo.\n\n\n=== Rhif ===\ndau g (b: dwy)\n\nY rhif prifol sy'n dod ar ôl un a chyn tri.\n\n\n==== Termau cysylltiedig ====\ndeuaidd, deuol\n\n\n== Galeg ==\n\n\n=== Rhif ===\ndau\n\ndau\n";
+var CY_PYSGOD = "== Cymraeg ==\n\n\n=== Enw (Cyflwr) ===\npysgod\n\nFfurf luosog pysgodyn\n";
+
+function posList(e) { return e.meanings.map(function (m) { return m.partOfSpeech; }); }
+function allDefs(e) { return e.meanings.map(function (m) { return m.definitions.map(function (d) { return d.definition; }).join(" | "); }).join(" || "); }
+
+group("Welsh language entry", function () {
+  test("'cy' is listed as Welsh with wikiName Cymraeg", function () {
+    var cy = M.languages().filter(function (l) { return l.value === "cy"; });
+    eq(cy.length, 1); eq(cy[0].label, "Welsh"); eq(cy[0].wikiName, "Cymraeg");
+  });
+  test("langLabel / langWikiName", function () { eq(M.langLabel("cy"), "Welsh"); eq(M.langWikiName("cy"), "Cymraeg"); });
+  test("apiBase targets cy.wiktionary.org", function () { assert.ok(M.apiBase("cy").indexOf("https://cy.wiktionary.org/w/api.php?") === 0); });
+  test("adaptersFor('cy') is [wiktionary]", function () { deepEq(M.adaptersFor("cy").map(function (a) { return a.id; }), ["wiktionary"]); });
+});
+
+group("wiktSectionKey", function () {
+  test("Welsh POS titles map to English keys", function () {
+    eq(M.wiktSectionKey("Enw", "cy"), "noun"); eq(M.wiktSectionKey("Berfenw", "cy"), "verb");
+    eq(M.wiktSectionKey("Ansoddair", "cy"), "adjective"); eq(M.wiktSectionKey("Enw Priod", "cy"), "proper noun");
+    eq(M.wiktSectionKey("Rhif", "cy"), "numeral");
+  });
+  test("Welsh non-POS titles map to skip/structure keys", function () {
+    eq(M.wiktSectionKey("Cynaniad", "cy"), "pronunciation"); eq(M.wiktSectionKey("Geirdarddiad", "cy"), "etymology");
+    eq(M.wiktSectionKey("Cyfieithiadau", "cy"), "translations"); eq(M.wiktSectionKey("Termau cysylltiedig", "cy"), "related terms");
+  });
+  test("a trailing (qualifier) is dropped: 'Enw (Cyflwr)' → noun", function () { eq(M.wiktSectionKey("Enw (Cyflwr)", "cy"), "noun"); });
+  test("editions without a map are unchanged", function () {
+    eq(M.wiktSectionKey("Noun", "en"), "noun"); eq(M.wiktSectionKey("Enw", "en"), "enw");
+    eq(M.wiktSectionKey("Etymology 2", "en"), "etymology 2"); eq(M.wiktSectionKey("Noun (Cyflwr)", "en"), "noun (cyflwr)");
+  });
+});
+
+group("wiktExtractIpa — bare transcriptions (cy)", function () {
+  test("bare /.../ line", function () { eq(M.wiktExtractIpa("/kiː/", "cy"), "/kiː/"); });
+  test("first of several regional forms", function () { eq(M.wiktExtractIpa("yn y Gogledd: /daɨ̯/\nyn y De: /dai̯/", "cy"), "/daɨ̯/"); });
+  test("audio-only line → ''", function () { eq(M.wiktExtractIpa(" rhedeg    (cymorth, ffeil)", "cy"), ""); });
+  test("not applied to English", function () { eq(M.wiktExtractIpa("/kiː/", "en"), ""); eq(M.wiktExtractIpa("Audio (US): /kæt/", "en"), ""); });
+  test("labelled IPA still wins", function () { eq(M.wiktExtractIpa("IPA: /kiː/", "cy"), "/kiː/"); });
+});
+
+group("parseWiktionaryWikitext — Welsh pages", function () {
+  test("ci: one noun, phonetic, no etymology/homophone/idiom noise", function () {
+    var e = M.parseWiktionaryWikitext("ci", CY_CI, "cy");
+    assert.ok(e); deepEq(posList(e), ["noun"]); eq(e.phonetic, "/kiː/"); eq(e.language, "cy");
+    assert.ok(/Anifail/.test(allDefs(e))); assert.ok(!/Gelteg|Cadw ci|corgi/.test(allDefs(e)));
+  });
+  test("ysgol: repeated language heading — the second block's noun is found", function () {
+    var e = M.parseWiktionaryWikitext("ysgol", CY_YSGOL, "cy");
+    assert.ok(e); deepEq(posList(e), ["noun"]); assert.ok(/Sefydliad ar gyfer addysgu/.test(allDefs(e)));
+    assert.ok(!/ysgol feithrin/.test(allDefs(e)));
+  });
+  test("rhedeg: Berfenw → verb, headword line dropped", function () {
+    var e = M.parseWiktionaryWikitext("rhedeg", CY_RHEDEG, "cy");
+    assert.ok(e); deepEq(posList(e), ["verb"]); eq(e.phonetic, ""); assert.ok(/I symud ymlaen/.test(e.meanings[0].definitions[0].definition));
+  });
+  test("dau: Rhif → numeral, regional IPA, Galeg section ignored", function () {
+    var e = M.parseWiktionaryWikitext("dau", CY_DAU, "cy");
+    assert.ok(e); deepEq(posList(e), ["numeral"]); eq(e.phonetic, "/daɨ̯/"); assert.ok(/rhif prifol/.test(allDefs(e)));
+  });
+  test("pysgod: 'Enw (Cyflwr)' → noun", function () {
+    var e = M.parseWiktionaryWikitext("pysgod", CY_PYSGOD, "cy");
+    assert.ok(e); deepEq(posList(e), ["noun"]); assert.ok(/Ffurf luosog pysgodyn/.test(allDefs(e)));
+  });
+  test("parseResponse with a cy.wiktionary envelope", function () {
+    var r = M.parseResponse(JSON.stringify({ query: { pages: { "123": { pageid: 123, title: "ci", extract: CY_CI } } } }), "cy");
+    eq(r.ok, true); eq(r.entry.word, "ci"); eq(r.entry.meanings[0].partOfSpeech, "noun");
   });
 });
 

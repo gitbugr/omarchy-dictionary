@@ -15,7 +15,7 @@ bash tests/run.sh
 ```
 
 Full taxonomy: `lint.test.js`, `model.test.js`, `lookup.test.js`,
-`install.test.js`. Current baseline: lint 2/2, model 281/281, lookup 53/53,
+`install.test.js`. Current baseline: lint 2/2, model 300/300, lookup 53/53,
 install 25/25. All must be green before a push.
 
 - `Model.js` is QML-loaded JavaScript. **No `const`/`let`** — the engine
@@ -68,6 +68,10 @@ plain object:
 - `ADAPTERS` registry **order IS the fallback chain order**. English resolves
   to `[webster1913, wiktionary]` (offline-first, network fallback); every
   other language to `[wiktionary]` via `adaptersFor(lang)`.
+- Editions that title sections in their own language (cy) carry a
+  `sectionNames` map in `LANGUAGES`; `wiktSectionKey` translates titles to
+  the English keys, so the parser itself stays language-agnostic. Add
+  per-language section names there, never as branches in the parser.
 - The panel tries the chain in order: first `ok` wins; `notfound`/`empty`/
   `invalid`/process-failure advances; an exhausted chain falls back to the
   existing fuzzy-recovery / notfound UI.

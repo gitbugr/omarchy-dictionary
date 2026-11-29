@@ -13,6 +13,11 @@
 // difference between a clean parse and an empty meaning[] on the
 // first lookup.
 //
+// An edition that titles its sections in its own language (cy.wikt
+// writes "Enw" for Noun, "Cynaniad" for Pronunciation) can carry a
+// `sectionNames` map from those titles (lowercase) to the English keys
+// the parser already knows; see wiktSectionKey below.
+//
 // Languages are listed roughly by coverage depth; the dropdown sorts
 // them alphabetically by English label. The Free Dictionary per-language
 // API isn't currently exercised — see apiBase below.
@@ -39,7 +44,34 @@ var LANGUAGES = [
   { value: "sv", label: "Swedish",       wikiName: "Swedish" },
   { value: "th", label: "Thai",          wikiName: "ภาษาไทย" },
   { value: "tr", label: "Turkish",       wikiName: "Turkish" },
-  { value: "vi", label: "Vietnamese",    wikiName: "Vietnamese" }
+  { value: "vi", label: "Vietnamese",    wikiName: "Vietnamese" },
+  { value: "cy", label: "Welsh",         wikiName: "Cymraeg",
+    // cy.wikt writes pronunciations as a bare /.../ with no "IPA:" label.
+    bareIpa: true,
+    // Welsh Wiktionary (Wiciadur) section titles → English parser keys.
+    sectionNames: {
+      // parts of speech
+      "enw": "noun", "enw priod": "proper noun", "berf": "verb",
+      "berfenw": "verb", "ansoddair": "adjective", "adferf": "adverb",
+      "arddodiad": "preposition", "rhagenw": "pronoun",
+      "cysylltair": "conjunction", "ebychiad": "interjection",
+      "rhif": "numeral", "rhifol": "numeral", "bannod": "article",
+      "geiryn": "particle", "rhagddodiad": "prefix", "ôl-ddodiad": "suffix",
+      "ymadrodd": "phrase", "idiom": "idiom", "dihareb": "proverb",
+      "llythyren": "letter", "byrfodd": "initialism",
+      // everything else
+      "cynaniad": "pronunciation", "geirdarddiad": "etymology",
+      "cyfieithiadau": "translations", "termau cysylltiedig": "related terms",
+      "tarddeiriau": "derived terms", "cyfansoddeiriau": "derived terms",
+      "idiomau": "derived terms", "cyfystyron": "synonyms",
+      "gwrthwynebeiriau": "antonyms", "homoffon": "homophones",
+      "homoffonau": "homophones", "treigladau": "inflection",
+      "rhediad": "conjugation", "cyfeiriadau": "references",
+      "gweler hefyd": "see also", "dolenni allanol": "external links",
+      "ffurfiau eraill": "alternative forms", "amrywiadau": "alternative forms",
+      "nodiadau defnydd": "usage notes", "dyfyniadau": "quotations",
+      "anagramau": "anagrams"
+    } }
 ].sort(function (a, b) { return a.label.localeCompare(b.label) })
 
 var LANG_BY_VALUE = {}
@@ -329,6 +361,19 @@ var WIKT_SKIP_DROP = {
   synonyms: 1, antonyms: 1, "usage notes": 1
 }
 
+// Lowercased section title as a parser key: a trailing "(...)" qualifier is
+// dropped (cy.wikt's "Enw (Cyflwr)") and the edition's sectionNames map, if
+// it has one, translates native titles to the English keys used below.
+function wiktSectionKey(title, langCode) {
+  var key = String(title || "").toLowerCase().trim()
+  var l = LANG_BY_VALUE[String(langCode || "").toLowerCase()]
+  var names = l && l.sectionNames
+  if (!names) return key
+  if (names[key]) return names[key]
+  var bare = key.replace(/\s*\([^)]*\)\s*$/, "")
+  return names[bare] || bare
+}
+
 function wiktCanonicalPos(t) {
   if (t === "adj") return "adjective"
   if (t === "adv") return "adverb"
@@ -338,11 +383,20 @@ function wiktCanonicalPos(t) {
   return t
 }
 
-function wiktExtractIpa(body) {
+function wiktExtractIpa(body, langCode) {
   var m = /IPA[^:\n]*:\s*\/([^\n/]+)\//.exec(body)
   if (m) return "/" + m[1] + "/"
   var m2 = /IPA[^:\n]*:\s*\[([^\n\]]+)\]/.exec(body)
   if (m2) return "[" + m2[1] + "]"
+  // Editions flagged bareIpa (cy.wikt) give the transcription without an
+  // "IPA:" label, sometimes after a region ("yn y Gogledd: /daɨ̯/"); the
+  // section is Pronunciation, so its first /.../ is the transcription.
+  // Opt-in, because elsewhere an unlabelled /.../ can be audio or rhymes.
+  var l = LANG_BY_VALUE[String(langCode || "").toLowerCase()]
+  if (l && l.bareIpa) {
+    var m3 = /\/([^\s\/][^\n\/]*)\//.exec(String(body || ""))
+    if (m3) return "/" + m3[1] + "/"
+  }
   return ""
 }
 
@@ -452,22 +506,22 @@ function parseWiktionaryWikitext(headword, rawText, langCode) {
   var target = String(langCode || defaultLanguage()).toLowerCase()
   var targetName = langWikiName(target).toLowerCase()
   var labelLower = langLabel(target).toLowerCase()
-  var lang = null
+  // Every matching section, not just the first: a page can repeat its
+  // language heading (cy.wikt's "ysgol" has two "== Cymraeg ==" blocks and
+  // only the second carries a part of speech).
+  var langSections = []
   for (var i = 0; i < top.length; i++) {
     var t = top[i]
     if (t.level !== 2) continue
     var titleLower = t.title.toLowerCase()
-    if (titleLower === targetName || titleLower === labelLower) {
-      lang = t
-      break
-    }
+    if (titleLower === targetName || titleLower === labelLower) langSections.push(t)
   }
-  if (!lang) {
+  if (!langSections.length) {
     for (var i = 0; i < top.length; i++) {
-      if (top[i].level === 2) { lang = top[i]; break }
+      if (top[i].level === 2) { langSections.push(top[i]); break }
     }
   }
-  if (!lang) return null
+  if (!langSections.length) return null
 
   // Strict mode for English (where POS names map to known keys). Loose
   // mode elsewhere: any level-3 subsection whose body has real defs is
@@ -479,10 +533,10 @@ function parseWiktionaryWikitext(headword, rawText, langCode) {
   var phonetic = ""
 
   function visit(node) {
-    var key = node.title.toLowerCase().trim()
+    var key = wiktSectionKey(node.title, target)
     var keyBase = key.replace(/\s+\d+$/, "")
     if (key === "pronunciation") {
-      phonetic = wiktExtractIpa(node.body) || phonetic
+      phonetic = wiktExtractIpa(node.body, target) || phonetic
       return
     }
     if (key === "etymology" || keyBase === "etymology") {
@@ -517,7 +571,9 @@ function parseWiktionaryWikitext(headword, rawText, langCode) {
     for (var i = 0; i < node.children.length; i++) visit(node.children[i])
   }
 
-  for (var i = 0; i < lang.children.length; i++) visit(lang.children[i])
+  for (var s = 0; s < langSections.length; s++) {
+    for (var i = 0; i < langSections[s].children.length; i++) visit(langSections[s].children[i])
+  }
 
   if (!meanings.length) return null
   return {
