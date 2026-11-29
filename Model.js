@@ -484,6 +484,9 @@ function wiktExtractIpa(body, langCode) {
 //     → { text: "/hɛˈloʊ/", label: "General American" }, { text: "/ˈhɛloʊ/", ... }
 //   "yn y Gogledd: /daɨ̯/"   (bareIpa editions such as cy)
 //     → { text: "/daɨ̯/", label: "yn y Gogledd" }
+// A line with no accent/region that gives both kinds of transcription
+// ("IPA(key): /ˈəsɡɔl/, [ˈəskɔl]") labels them "phonemic" (/.../, the
+// sounds in the abstract) and "phonetic" ([...], how they're realised).
 // Partial forms that only make sense beside a full one ("/hə-/", "[-ma-]")
 // are left out, as are lines without "IPA" (Rhymes, enPR, audio) unless the
 // edition is bareIpa. Duplicates are dropped; at most 8 are kept.
@@ -517,14 +520,27 @@ function wiktExtractIpas(body, langCode) {
     label = label.trim().replace(/^\((.*)\)$/, "$1").trim()
     var re = /\/([^\s\/][^\n\/]*)\/|\[([^\n\]]+)\]/g
     var m
-    while ((m = re.exec(rest)) && out.length < WIKT_MAX_IPAS) {
+    var lineItems = []
+    while ((m = re.exec(rest)) && out.length + lineItems.length < WIKT_MAX_IPAS) {
       var inner = (m[1] !== undefined ? m[1] : m[2]).trim()
       if (!inner || inner.charAt(0) === "-" || inner.charAt(inner.length - 1) === "-") continue
       var text = m[1] !== undefined ? "/" + inner + "/" : "[" + inner + "]"
       if (seen[text]) continue
       seen[text] = true
-      out.push({ text: text, label: label })
+      lineItems.push({ text: text, label: label })
     }
+    if (label === "") {
+      var hasPhonemic = false, hasPhonetic = false
+      for (var k = 0; k < lineItems.length; k++) {
+        if (lineItems[k].text.charAt(0) === "/") hasPhonemic = true
+        else hasPhonetic = true
+      }
+      if (hasPhonemic && hasPhonetic) {
+        for (var n = 0; n < lineItems.length; n++)
+          lineItems[n].label = lineItems[n].text.charAt(0) === "/" ? "phonemic" : "phonetic"
+      }
+    }
+    for (var q = 0; q < lineItems.length; q++) out.push(lineItems[q])
   }
   return out
 }

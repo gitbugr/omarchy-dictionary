@@ -71,8 +71,10 @@ omarchy bar move tristonarmstrong.dictionary --section center --after omarchy.cl
   click to retry
 - Each IPA transcription appears as a chip under the headword, labelled by
   accent or region where the dictionary gives one (General American,
-  Received Pronunciation; Welsh *yn y Gogledd*, *yn y De*). Click a chip to
-  copy that transcription
+  Received Pronunciation; Welsh *North Wales* / *South Wales*, *yn y
+  Gogledd* / *yn y De*). With no region but both kinds of transcription,
+  they're labelled *phonemic* (`/.../`) and *phonetic* (`[...]`). Click a
+  chip to copy that transcription
 - Press Esc to close the panel
 
 ### Global selection hotkey
@@ -137,8 +139,8 @@ qmllint -I "$OMARCHY_PATH/shell" \
 bash tests/run.sh
 ```
 
-Runs four suites — QML lint checks (2), Model.js unit tests (331),
-the lookup-script tests (53), and the install-stage tests (25) — 411 tests
+Runs four suites — QML lint checks (2), Model.js unit tests (335),
+the lookup-script tests (53), and the install-stage tests (25) — 415 tests
 total. Model.js is parsed
 in-process; the lookup script's pure functions are exercised in a
 subprocess with stubbed `wl-paste` and `omarchy-shell` so the suite

@@ -1436,6 +1436,23 @@ group("Welsh fetch: parseWiktionaryFetch", function () {
   });
 });
 
+group("wiktExtractIpas — phonemic / phonetic labels", function () {
+  test("unlabelled line with both kinds: phonemic and phonetic", function () {
+    deepEq(M.wiktExtractIpas("IPA(key): /ˈəsɡɔl/, [ˈəskɔl]", "cy"), [{ text: "/ˈəsɡɔl/", label: "phonemic" }, { text: "[ˈəskɔl]", label: "phonetic" }]);
+  });
+  test("a region label wins (tomato's Canada line stays 'Canada')", function () {
+    deepEq(labels(M.wiktExtractIpas("(Canada) IPA(key): /a/, [b]", "en")), ["Canada", "Canada"]);
+  });
+  test("only one kind on the line → no label added", function () {
+    deepEq(M.wiktExtractIpas("IPA(key): /kæt/", "en"), [{ text: "/kæt/", label: "" }]);
+    deepEq(labels(M.wiktExtractIpas("IPA(key): /a/, /b/", "en")), ["", ""]);
+  });
+  test("ysgol through the Welsh fetch shows both labels", function () {
+    var r = M.parseWiktionaryFetch(fetchOut(wiktJson("ysgol", CY_YSGOL), wiktJson("ysgol", EN_YSGOL)), "cy");
+    deepEq(labels(r.entry.phonetics), ["phonemic", "phonetic"]);
+  });
+});
+
 group("wiktExtractDefs minimum length", function () {
   var GLOSS = "ysgol f (plural ysgolion)\n\nschool";   // headword line, then the gloss
   test("default still drops short lines", function () { eq(M.wiktExtractDefs("ysgol", GLOSS).length, 0); });

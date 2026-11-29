@@ -15,7 +15,7 @@ bash tests/run.sh
 ```
 
 Full taxonomy: `lint.test.js`, `model.test.js`, `lookup.test.js`,
-`install.test.js`. Current baseline: lint 2/2, model 331/331, lookup 53/53,
+`install.test.js`. Current baseline: lint 2/2, model 335/335, lookup 53/53,
 install 25/25. All must be green before a push.
 
 - `Model.js` is QML-loaded JavaScript. **No `const`/`let`** — the engine
